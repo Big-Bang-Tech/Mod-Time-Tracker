@@ -1,6 +1,7 @@
 // Configuración y utilidades
 const API_BASE_URL = 'https://modtimetracker.dev6.bigbangfood.es/api.php';
 const USER_SESSION_KEY = 'mod_tracker_session';
+const TOKEN_KEY = 'mod_tracker_token';
 
 // Formatear tiempo
 function formatTime(seconds) {
@@ -18,8 +19,9 @@ function formatTimeShort(seconds) {
 
 // Servicio de API
 class APIService {
-  constructor(baseUrl) {
+  constructor(baseUrl, token = null) {
     this.baseUrl = baseUrl;
+    this.token = token;
   }
 
   async request(action, method = 'GET', body = null, params = {}) {
@@ -35,28 +37,36 @@ class APIService {
       headers: { 'Content-Type': 'application/json' }
     };
 
+    // Send the token in both headers: some hosts (Plesk/FastCGI) strip Authorization.
+    if (this.token) {
+      options.headers['Authorization'] = `Bearer ${this.token}`;
+      options.headers['X-Auth-Token'] = this.token;
+    }
+
     if (body && method !== 'GET') {
       options.body = JSON.stringify(body);
     }
 
     try {
       const response = await fetch(url.toString(), options);
-      
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
 
+      // Read the body before checking the status so the API error code is not lost.
       const text = await response.text();
-      let data;
+      let data = null;
       try {
-        data = JSON.parse(text);
+        data = text ? JSON.parse(text) : null;
       } catch (e) {
-        console.error('Error parseando JSON. Respuesta raw:', text.substring(0, 500));
-        throw new Error('Respuesta no válida del servidor: ' + e.message);
+        if (response.ok) {
+          console.error('Error parseando JSON. Respuesta raw:', text.substring(0, 500));
+          throw new Error('Respuesta no válida del servidor: ' + e.message);
+        }
       }
 
-      if (data.error) {
-        throw new Error(data.error);
+      if (!response.ok || (data && data.error)) {
+        const err = new Error((data && data.error) || `HTTP ${response.status}: ${response.statusText}`);
+        err.status = response.status;
+        err.code = data && data.error ? data.error : null;
+        throw err;
       }
       
       // Loggear respuesta para get_projects para debuggear
@@ -80,9 +90,17 @@ class APIService {
     }
   }
 
-  // Credentials are verified server-side; the response never includes the password
+  // Credentials are verified server-side; the response is { token, user } and never includes the password
   async login(username, password) {
     return await this.request('login', 'POST', { username, password });
+  }
+
+  async me() {
+    return await this.request('me');
+  }
+
+  async logout() {
+    return await this.request('logout', 'POST', {});
   }
 
   async getProjects(userId) {
@@ -135,6 +153,19 @@ async function checkServerStatus() {
   }
 }
 
+function toSessionUser(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    avatarSeed: user.avatar_seed || user.avatarSeed
+  };
+}
+
+function isUnauthenticated(err) {
+  return err && err.status === 401 && err.code === 'UNAUTHENTICATED';
+}
+
 // Login
 async function handleLogin(e) {
   e.preventDefault();
@@ -162,26 +193,27 @@ async function handleLogin(e) {
     }
 
     // Validar credenciales en el servidor
-    let user;
+    let result;
     try {
-      user = await apiService.login(username, password);
+      result = await apiService.login(username, password);
     } catch (err) {
-      if (String(err.message).startsWith('HTTP 401')) {
+      if (err.status === 401) {
         throw new Error('Credenciales incorrectas');
       }
       throw err;
     }
 
-    // Guardar sesión (sin contraseña)
-    currentUser = {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      avatarSeed: user.avatar_seed || user.avatarSeed
-    };
+    if (!result || !result.token || !result.user) {
+      throw new Error('Respuesta de login no válida');
+    }
+
+    // Guardar sesión (token + usuario, nunca la contraseña)
+    apiService.token = result.token;
+    currentUser = toSessionUser(result.user);
 
     await browser.storage.local.set({
-      [USER_SESSION_KEY]: currentUser
+      [USER_SESSION_KEY]: currentUser,
+      [TOKEN_KEY]: result.token
     });
 
     // Cambiar a vista principal
@@ -637,14 +669,38 @@ function startAutoUpdate() {
   }, 15000);
 }
 
-// Logout
+// Check the stored token with the server; a revoked or expired session forces a new login.
+// Network errors keep the cached session so the popup still works offline.
+async function validateSession() {
+  try {
+    const data = await apiService.me();
+    if (data && data.user) {
+      currentUser = toSessionUser(data.user);
+      await browser.storage.local.set({ [USER_SESSION_KEY]: currentUser });
+      userNameEl.textContent = currentUser.username.toUpperCase();
+    }
+  } catch (err) {
+    if (isUnauthenticated(err)) {
+      clearLocalSession('Tu sesión ha caducado. Vuelve a iniciar sesión.');
+    }
+  }
+}
+
+// Logout: revoke the server session (best effort), then clear local state
 function handleLogout() {
+  if (apiService && apiService.token) {
+    apiService.logout().catch(() => {});
+  }
+  clearLocalSession();
+}
+
+function clearLocalSession(notice = '') {
   if (updateInterval) {
     clearInterval(updateInterval);
     updateInterval = null;
   }
 
-  browser.storage.local.remove([USER_SESSION_KEY]);
+  browser.storage.local.remove([USER_SESSION_KEY, TOKEN_KEY]);
   browser.browserAction.setBadgeText({ text: '' }); // Limpiar badge
   currentUser = null;
   apiService = null;
@@ -657,20 +713,27 @@ function handleLogout() {
 
   // Limpiar formulario
   passwordInput.value = '';
+  if (notice) showError(notice);
 }
 
 // Inicialización
 async function init() {
   // Verificar si hay sesión guardada
-  const stored = await browser.storage.local.get([USER_SESSION_KEY]);
-  
-  if (stored[USER_SESSION_KEY]) {
+  const stored = await browser.storage.local.get([USER_SESSION_KEY, TOKEN_KEY]);
+  const token = stored[TOKEN_KEY];
+
+  if (stored[USER_SESSION_KEY] && token) {
     currentUser = stored[USER_SESSION_KEY];
-    apiService = new APIService(API_BASE_URL);
+    apiService = new APIService(API_BASE_URL, token);
     showMainView();
     loadProjects();
     // El badge se actualizará después de cargar proyectos
+    validateSession();
   } else {
+    // Sesiones antiguas sin token: obligan a iniciar sesión de nuevo
+    if (stored[USER_SESSION_KEY]) {
+      browser.storage.local.remove([USER_SESSION_KEY]);
+    }
     // Verificar estado del servidor al cargar
     checkServerStatus();
   }

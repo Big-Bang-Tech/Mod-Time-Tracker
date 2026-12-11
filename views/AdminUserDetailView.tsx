@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, Project, DailyLog, Role } from '../types';
-import { db } from '../services/db';
-import { useActor, isCancelled } from '../hooks/useActor';
+import { db, isUnauthenticated } from '../services/db';
 
 const PAGE_SIZE = 10;
 
@@ -12,7 +11,6 @@ interface AdminUserDetailViewProps {
 }
 
 const AdminUserDetailView: React.FC<AdminUserDetailViewProps> = ({ user, onBack, onProjectClick }) => {
-  const { withActor } = useActor();
   const [projects, setProjects] = useState<Project[]>([]);
   const [logs, setLogs] = useState<DailyLog[]>([]);
   const [canModifyLogs, setCanModifyLogs] = useState<boolean>(user.canModifyLogs ?? true);
@@ -33,10 +31,10 @@ const AdminUserDetailView: React.FC<AdminUserDetailViewProps> = ({ user, onBack,
     setCanModifyLogs(next);
     setSavingPerm(true);
     try {
-      await withActor(actor => db.saveUser({ ...user, canModifyLogs: next }, actor));
+      await db.saveUser({ ...user, canModifyLogs: next });
     } catch (e) {
       setCanModifyLogs(!next);
-      if (!isCancelled(e)) alert('No se pudo guardar el permiso. Revisa la conexión.');
+      if (!isUnauthenticated(e)) alert('No se pudo guardar el permiso. Revisa la conexión.');
     } finally {
       setSavingPerm(false);
     }

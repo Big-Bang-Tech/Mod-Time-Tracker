@@ -95,17 +95,34 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
     setLocalOrder(null);
   };
 
+  const handleResetOrder = () => {
+    if (!window.confirm('¿Volver al orden del admin? Se perderá tu orden personalizado.')) return;
+    setLocalOrder(null);
+    onReorderProjects([]);
+  };
+
   return (
     <div className="p-4 lg:p-10 max-w-[1400px] mx-auto animate-in fade-in duration-500">
       <div className="mb-6 lg:mb-10 flex items-center justify-between">
         <h2 className="text-xl lg:text-4xl font-light text-mod-fg uppercase tracking-tighter">GRID <span className="font-bold">MOD</span></h2>
-        <button 
+        <div className="flex items-center gap-2">
+        {currentUser.projectOrder?.length ? (
+          <button
+            onClick={handleResetOrder}
+            className="flex items-center gap-2 px-3 py-1.5 border text-[8px] font-black uppercase tracking-widest bg-transparent text-slate-500 border-mod-border hover:text-mod-fg hover:border-mod-fg transition-colors"
+          >
+            <span className="material-symbols-outlined text-[12px]">restart_alt</span>
+            <span className="hidden sm:inline">Volver al orden del admin</span>
+          </button>
+        ) : null}
+        <button
           onClick={onToggleShowHidden}
           className={`flex items-center gap-2 px-3 py-1.5 border text-[8px] font-black uppercase tracking-widest ${showHidden ? 'bg-mod-fg text-mod-dark border-mod-fg' : 'bg-transparent text-slate-500 border-mod-border'}`}
         >
           <span className="material-symbols-outlined text-[12px]">{showHidden ? 'visibility' : 'visibility_off'}</span>
           <span className="hidden sm:inline">{showHidden ? 'Ocultar' : 'Ver Todos'}</span>
         </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 landscape:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-3 lg:gap-4 xl:gap-6 transition-all duration-300">

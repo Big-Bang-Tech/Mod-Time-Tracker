@@ -29,6 +29,12 @@ export interface User {
   canModifyLogs?: boolean;
 }
 
+/** Credentials sent with privileged requests; verified server-side, never persisted. */
+export interface Actor {
+  username: string;
+  password: string;
+}
+
 // Fixed: Added creatorId and isHiddenForUser to the Project interface to satisfy TypeScript checks in App.tsx and reflect the backend data structure
 export interface Project {
   id: string;

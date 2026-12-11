@@ -159,6 +159,32 @@ function canUserModifyLog(PDO $pdo, string $logId, ?string $modifierId): bool {
     return (int)($userRow['can_modify_logs'] ?? 1) === 1;
 }
 
+// Columnas de usuario seguras para devolver al cliente (nunca incluir password).
+const USER_PUBLIC_COLUMNS = "id, username, role, avatar_seed, last_login, project_order, can_modify_logs";
+
+function jsonError(int $code, string $err, string $details): void {
+    http_response_code($code);
+    echo json_encode(["error" => $err, "details" => $details]);
+    exit;
+}
+
+// Verifica {username, password}: usuario sin distinguir mayúsculas, password exacta (hash_equals).
+// Devuelve la fila (id, username, role) sin password, o null si no es válido.
+function verifyActor(PDO $pdo, $actor): ?array {
+    if (!is_array($actor) || !isset($actor['username'], $actor['password'])
+        || !is_string($actor['username']) || !is_string($actor['password'])) {
+        return null;
+    }
+    $stmt = $pdo->prepare("SELECT id, username, password, role FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1");
+    $stmt->execute([$actor['username']]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row || !hash_equals((string)$row['password'], $actor['password'])) {
+        return null;
+    }
+    unset($row['password']);
+    return $row;
+}
+
 $action = $_GET['action'] ?? 'status';
 
 switch($action) {
@@ -167,15 +193,80 @@ switch($action) {
         break;
 
     case 'get_users':
-        echo json_encode($pdo->query("SELECT * FROM users")->fetchAll());
+        echo json_encode($pdo->query("SELECT " . USER_PUBLIC_COLUMNS . " FROM users")->fetchAll());
         break;
-    
+
+    case 'login':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $actor = verifyActor($pdo, $data);
+        if (!$actor) {
+            jsonError(401, "INVALID_CREDENTIALS", "Usuario o contraseña incorrectos.");
+        }
+        $pdo->prepare("UPDATE users SET last_login = ? WHERE id = ?")->execute([date('Y-m-d H:i:s'), $actor['id']]);
+        $stmt = $pdo->prepare("SELECT " . USER_PUBLIC_COLUMNS . " FROM users WHERE id = ?");
+        $stmt->execute([$actor['id']]);
+        echo json_encode($stmt->fetch(PDO::FETCH_ASSOC));
+        break;
+
     case 'save_user':
         $data = json_decode(file_get_contents('php://input'), true);
-        $canModify = isset($data['canModifyLogs']) ? ($data['canModifyLogs'] ? 1 : 0) : 1;
-        $stmt = $pdo->prepare("INSERT INTO users (id, username, password, role, avatar_seed, last_login, project_order, can_modify_logs) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username), password=VALUES(password), role=VALUES(role), last_login=VALUES(last_login), project_order=VALUES(project_order), can_modify_logs=VALUES(can_modify_logs)");
-        $stmt->execute([$data['id'], $data['username'], $data['password'], $data['role'], $data['avatarSeed'], $data['lastLogin'], json_encode($data['projectOrder'] ?? []), $canModify]);
-        echo json_encode(["status" => "ok"]);
+        if (!is_array($data) || !isset($data['id']) || !is_string($data['id']) || $data['id'] === '') {
+            jsonError(400, "ID_REQUIRED", "Falta el id de usuario.");
+        }
+        $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
+        $stmt->execute([$data['id']]);
+        $existing = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+
+        $actor = null;
+        if (isset($data['actor'])) {
+            $actor = verifyActor($pdo, $data['actor']);
+            if (!$actor) jsonError(401, "INVALID_CREDENTIALS", "Credenciales inválidas.");
+        }
+
+        // Fusionar el payload sobre la fila almacenada (campo ausente = conservar)
+        $newPassword = (isset($data['password']) && is_string($data['password']) && $data['password'] !== '') ? $data['password'] : null;
+        $merged = [
+            'username' => isset($data['username']) ? (string)$data['username'] : ($existing['username'] ?? ''),
+            'role' => isset($data['role']) ? (string)$data['role'] : ($existing['role'] ?? 'USER'),
+            'avatar_seed' => isset($data['avatarSeed']) ? (string)$data['avatarSeed'] : ($existing['avatar_seed'] ?? $data['id']),
+            'can_modify_logs' => isset($data['canModifyLogs']) ? ($data['canModifyLogs'] ? 1 : 0) : (int)($existing['can_modify_logs'] ?? 1),
+            'project_order' => isset($data['projectOrder']) ? json_encode($data['projectOrder']) : ($existing['project_order'] ?? '[]'),
+        ];
+
+        $usernameChanged = $existing && $merged['username'] !== $existing['username'];
+        $otherChanged = $existing && (
+            $merged['role'] !== $existing['role']
+            || $merged['avatar_seed'] !== $existing['avatar_seed']
+            || $merged['can_modify_logs'] !== (int)($existing['can_modify_logs'] ?? 1)
+        );
+        $sensitive = !$existing || $newPassword !== null || $usernameChanged || $otherChanged;
+
+        if (!$sensitive) {
+            // Solo project_order: permitido sin credenciales
+            $pdo->prepare("UPDATE users SET project_order = ? WHERE id = ?")->execute([$merged['project_order'], $data['id']]);
+        } else {
+            if (!$actor) jsonError(401, "INVALID_CREDENTIALS", "Se requieren credenciales para esta operación.");
+            $isSelf = $existing && $actor['id'] === $existing['id'];
+            if ($actor['role'] === 'ADMIN') {
+                if ($isSelf && $merged['role'] !== 'ADMIN') {
+                    jsonError(403, "FORBIDDEN", "Un administrador no puede quitarse a sí mismo el rol ADMIN.");
+                }
+            } else {
+                $onlyPassword = $existing && !$usernameChanged && !$otherChanged;
+                if (!($isSelf && $onlyPassword)) {
+                    jsonError(403, "FORBIDDEN", "No tienes permiso para realizar esta operación.");
+                }
+            }
+            if (!$existing && $newPassword === null) {
+                jsonError(400, "PASSWORD_REQUIRED", "La contraseña es obligatoria al crear un usuario.");
+            }
+            $finalPassword = $newPassword ?? $existing['password'];
+            $pdo->prepare("INSERT INTO users (id, username, password, role, avatar_seed, last_login, project_order, can_modify_logs) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username), password=VALUES(password), role=VALUES(role), avatar_seed=VALUES(avatar_seed), project_order=VALUES(project_order), can_modify_logs=VALUES(can_modify_logs)")
+                ->execute([$data['id'], $merged['username'], $finalPassword, $merged['role'], $merged['avatar_seed'], $existing['last_login'] ?? null, $merged['project_order'], $merged['can_modify_logs']]);
+        }
+        $stmt = $pdo->prepare("SELECT " . USER_PUBLIC_COLUMNS . " FROM users WHERE id = ?");
+        $stmt->execute([$data['id']]);
+        echo json_encode(["status" => "ok", "user" => $stmt->fetch(PDO::FETCH_ASSOC)]);
         break;
 
     case 'get_projects':
@@ -321,8 +412,13 @@ switch($action) {
         break;
 
     case 'delete_user':
-        $id = $_GET['id'] ?? '';
-        if (!$id) { echo json_encode(["error" => "ID_REQUIRED"]); break; }
+        $data = json_decode(file_get_contents('php://input'), true);
+        $id = (is_array($data) && isset($data['id']) && is_string($data['id'])) ? $data['id'] : '';
+        $actor = verifyActor($pdo, is_array($data) ? ($data['actor'] ?? null) : null);
+        if (!$actor) jsonError(401, "INVALID_CREDENTIALS", "Credenciales inválidas.");
+        if ($actor['role'] !== 'ADMIN') jsonError(403, "FORBIDDEN", "Solo un administrador puede eliminar usuarios.");
+        if (!$id) jsonError(400, "ID_REQUIRED", "Falta el id de usuario.");
+        if ($actor['id'] === $id) jsonError(403, "FORBIDDEN", "No puedes eliminar tu propia cuenta.");
         $pdo->beginTransaction();
         // Borrar historial de modificaciones de los logs del usuario, luego sus datos
         $pdo->prepare("DELETE h FROM log_modification_history h JOIN logs l ON l.id = h.log_id WHERE l.user_id = ?")->execute([$id]);

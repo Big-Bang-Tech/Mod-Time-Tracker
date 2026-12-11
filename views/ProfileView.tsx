@@ -2,12 +2,14 @@
 import React, { useState } from 'react';
 import { User } from '../types';
 import { db } from '../services/db';
+import { useActor, isCancelled } from '../hooks/useActor';
 
 interface ProfileViewProps {
   user: User;
 }
 
 const ProfileView: React.FC<ProfileViewProps> = ({ user }) => {
+  const { withActor, remember } = useActor();
   const [pass, setPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [msg, setMsg] = useState({ text: '', type: '' });
@@ -17,11 +19,16 @@ const ProfileView: React.FC<ProfileViewProps> = ({ user }) => {
       setMsg({ text: 'LAS CONTRASEÑAS NO COINCIDEN O ESTÁN VACÍAS.', type: 'error' });
       return;
     }
-    const updated = { ...user, password: pass };
-    await db.saveUser(updated);
-    setMsg({ text: 'CLAVE DE ACCESO ACTUALIZADA CORRECTAMENTE.', type: 'success' });
-    setPass('');
-    setConfirmPass('');
+    try {
+      await withActor(actor => db.saveUser({ id: user.id, password: pass }, actor));
+      remember(pass);
+      setMsg({ text: 'CLAVE DE ACCESO ACTUALIZADA CORRECTAMENTE.', type: 'success' });
+      setPass('');
+      setConfirmPass('');
+    } catch (e) {
+      if (isCancelled(e)) return;
+      setMsg({ text: 'NO SE PUDO ACTUALIZAR LA CLAVE.', type: 'error' });
+    }
   };
 
   return (

@@ -80,8 +80,9 @@ class APIService {
     }
   }
 
-  async getUsers() {
-    return await this.request('get_users');
+  // Credentials are verified server-side; the response never includes the password
+  async login(username, password) {
+    return await this.request('login', 'POST', { username, password });
   }
 
   async getProjects(userId) {
@@ -160,18 +161,18 @@ async function handleLogin(e) {
       throw new Error('El servidor no está disponible');
     }
 
-    // Obtener usuarios y validar credenciales
-    const users = await apiService.getUsers();
-    const user = users.find(u => 
-      u.username.toLowerCase() === username.toLowerCase() && 
-      u.password === password
-    );
-
-    if (!user) {
-      throw new Error('Credenciales incorrectas');
+    // Validar credenciales en el servidor
+    let user;
+    try {
+      user = await apiService.login(username, password);
+    } catch (err) {
+      if (String(err.message).startsWith('HTTP 401')) {
+        throw new Error('Credenciales incorrectas');
+      }
+      throw err;
     }
 
-    // Guardar sesión
+    // Guardar sesión (sin contraseña)
     currentUser = {
       id: user.id,
       username: user.username,

@@ -153,6 +153,11 @@ export class DBService {
     return this.request('delete_user', 'POST', { id, actor });
   }
 
+  async reorderProjects(orderedIds: string[], actor: Actor): Promise<void> {
+    if (isLocal() && !this._dbConnected) return;
+    return this.request('reorder_projects', 'POST', { orderedIds, actor });
+  }
+
   async getProjects(userId?: string): Promise<any[]> {
     if (isLocal() && !this._dbConnected) {
       return LOCAL_MOCK_PROJECTS.map(p => ({

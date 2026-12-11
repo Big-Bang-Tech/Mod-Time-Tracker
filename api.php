@@ -84,13 +84,20 @@ try {
         category VARCHAR(255), 
         color VARCHAR(50), 
         is_global TINYINT(1) DEFAULT 0, 
-        is_active TINYINT(1) DEFAULT 1
+        is_active TINYINT(1) DEFAULT 1,
+        sort_order INT NOT NULL DEFAULT 0
     ) ENGINE=InnoDB;");
 
     // Asegurar columnas para compatibilidad con versiones previas
     try { $pdo->exec("ALTER TABLE projects ADD COLUMN creator_id VARCHAR(50) AFTER id"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE projects ADD COLUMN is_global TINYINT(1) DEFAULT 0"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE projects ADD COLUMN is_active TINYINT(1) DEFAULT 1"); } catch (Exception $e) {}
+    // Global admin order. Backfill (alphabetical) runs only when the column is newly added.
+    try {
+        $pdo->exec("ALTER TABLE projects ADD COLUMN sort_order INT NOT NULL DEFAULT 0");
+        $pdo->exec("SET @i := -1");
+        $pdo->exec("UPDATE projects SET sort_order = (@i := @i + 1) ORDER BY name, id");
+    } catch (Exception $e) {}
 
     // 3. NUEVA Tabla de Rastreo Individual por Usuario
     $pdo->exec("CREATE TABLE IF NOT EXISTS user_projects (
@@ -282,7 +289,7 @@ switch($action) {
             FROM projects p
             LEFT JOIN user_projects up ON p.id = up.project_id AND up.user_id = ?
             WHERE p.is_active = 1
-            ORDER BY p.name
+            ORDER BY p.sort_order ASC, p.name ASC
         ");
         $stmt->execute([$requestUserId]);
         echo json_encode($stmt->fetchAll());
@@ -293,12 +300,15 @@ switch($action) {
         $userId = $data['userId'] ?? null;
         
         $pdo->beginTransaction();
-        
+
+        // New projects go first in admin order; existing rows never touch sort_order
+        $nextSort = (int)$pdo->query("SELECT COALESCE(MIN(sort_order), 0) - 1 FROM projects")->fetchColumn();
+
         // Solo actualizar campos de projects si están presentes y no son NULL/vacíos
         // Esto previene sobrescribir datos existentes con NULL
         if (isset($data['name']) && $data['name'] !== null && $data['name'] !== '' && $data['name'] !== 'null') {
             // Si tenemos name, también necesitamos los otros campos básicos
-            $stmtP = $pdo->prepare("INSERT INTO projects (id, creator_id, name, category, color, is_global, is_active) VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name), category=VALUES(category), color=VALUES(color), is_global=VALUES(is_global), is_active=VALUES(is_active)");
+            $stmtP = $pdo->prepare("INSERT INTO projects (id, creator_id, name, category, color, is_global, is_active, sort_order) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name), category=VALUES(category), color=VALUES(color), is_global=VALUES(is_global), is_active=VALUES(is_active)");
             $stmtP->execute([
                 $data['id'], 
                 $data['creatorId'] ?? $userId, 
@@ -306,19 +316,21 @@ switch($action) {
                 $data['category'] ?? 'General', 
                 $data['color'] ?? 'vibrant-blue', 
                 isset($data['isGlobal']) ? ($data['isGlobal'] ? 1 : 0) : 0, 
-                isset($data['isActive']) ? (($data['isActive'] === false) ? 0 : 1) : 1
+                isset($data['isActive']) ? (($data['isActive'] === false) ? 0 : 1) : 1,
+                $nextSort
             ]);
         } else {
             // Si no hay name, solo asegurar que el proyecto existe (no actualizar campos)
-            $stmtP = $pdo->prepare("INSERT IGNORE INTO projects (id, creator_id, name, category, color, is_global, is_active) VALUES (?,?,?,?,?,?,?)");
+            $stmtP = $pdo->prepare("INSERT IGNORE INTO projects (id, creator_id, name, category, color, is_global, is_active, sort_order) VALUES (?,?,?,?,?,?,?,?)");
             $stmtP->execute([
-                $data['id'], 
+                $data['id'],
                 $data['creatorId'] ?? $userId, 
                 'Temporal', 
                 'General', 
                 'vibrant-blue', 
-                0, 
-                1
+                0,
+                1,
+                $nextSort
             ]);
         }
 
@@ -426,6 +438,41 @@ switch($action) {
         $pdo->prepare("DELETE FROM user_projects WHERE user_id = ?")->execute([$id]);
         $pdo->prepare("DELETE FROM users WHERE id = ?")->execute([$id]);
         $pdo->commit();
+        echo json_encode(["status" => "ok"]);
+        break;
+
+    case 'reorder_projects':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $actor = verifyActor($pdo, is_array($data) ? ($data['actor'] ?? null) : null);
+        if (!$actor) jsonError(401, "INVALID_CREDENTIALS", "Credenciales inválidas.");
+        if ($actor['role'] !== 'ADMIN') jsonError(403, "FORBIDDEN", "Solo un administrador puede reordenar proyectos.");
+        $ids = is_array($data) ? ($data['orderedIds'] ?? null) : null;
+        if (!is_array($ids) || array_values($ids) !== $ids || count($ids) === 0 || count($ids) > 1000
+            || count($ids) !== count(array_unique($ids))) {
+            jsonError(400, "INVALID_ORDER", "orderedIds debe ser una lista no vacía de ids únicos.");
+        }
+        foreach ($ids as $v) {
+            if (!is_string($v)) jsonError(400, "INVALID_ORDER", "orderedIds debe contener solo cadenas.");
+        }
+        try {
+            $pdo->beginTransaction();
+            // Previous order (all projects, incl. inactive) to place omitted ids after the listed ones
+            $existing = $pdo->query("SELECT id FROM projects ORDER BY sort_order ASC, name ASC")->fetchAll(PDO::FETCH_COLUMN);
+            $known = array_flip($existing);
+            $final = array_values(array_filter($ids, fn($id) => isset($known[$id])));
+            $listed = array_flip($final);
+            foreach ($existing as $id) {
+                if (!isset($listed[$id])) $final[] = $id;
+            }
+            $upd = $pdo->prepare("UPDATE projects SET sort_order = ? WHERE id = ?");
+            foreach ($final as $pos => $id) {
+                $upd->execute([$pos, $id]);
+            }
+            $pdo->commit();
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            jsonError(500, "REORDER_FAILED", "No se pudo guardar el orden.");
+        }
         echo json_encode(["status" => "ok"]);
         break;
 

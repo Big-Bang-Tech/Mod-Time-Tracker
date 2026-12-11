@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../services/db';
 import { User, Project, Role, DailyLog } from '../types';
 import { useActor, isCancelled } from '../hooks/useActor';
+import SortableProjectGrid from '../components/SortableProjectGrid';
 
 interface AdminViewProps {
   type: 'USERS' | 'PROJECTS';
@@ -167,6 +168,27 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
     const h = Math.floor(seconds / 3600);
     const m = Math.floor((seconds % 3600) / 60);
     return `${h}h ${m}m`;
+  };
+
+  const statsFor = (project: Project) => {
+    const projectLogs = logs.filter(l => l.projectId === project.id);
+    const owner = users.find(u => u.id === project.creatorId || u.id === project.userId);
+    return {
+      totalSeconds: projectLogs.reduce((acc, l) => acc + l.durationSeconds, 0),
+      userCount: new Set(projectLogs.map(l => l.userId)).size,
+      ownerName: owner?.username,
+    };
+  };
+
+  const handleReorderProjects = async (next: Project[]) => {
+    const prev = projects;
+    setProjects(next);
+    try {
+      await withActor(actor => db.reorderProjects(next.map(p => p.id), actor));
+    } catch (e) {
+      setProjects(prev);
+      if (!isCancelled(e)) alert('No se pudo guardar el orden. Se ha restaurado el anterior.');
+    }
   };
 
   if (type === 'USERS') {
@@ -373,50 +395,12 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 transition-all duration-500">
-          {projects.map(project => {
-            const projectLogs = logs.filter(l => l.projectId === project.id);
-            const totalSeconds = projectLogs.reduce((acc, l) => acc + l.durationSeconds, 0);
-            const projectOwner = users.find(u => u.id === project.creatorId || u.id === project.userId);
-            const userCount = new Set(projectLogs.map(l => l.userId)).size;
-
-            return (
-              <div
-                key={project.id}
-                onClick={() => onProjectSelect?.(project)}
-                className={`bg-mod-card border border-mod-border hover:border-mod-blue cursor-pointer hover:bg-mod-fg/[0.02] transition-all duration-300 group ${!project.isActive ? 'grayscale opacity-70' : ''}`}
-              >
-                <div className="p-6 flex flex-col gap-4">
-                  <div className="flex items-start gap-4">
-                    <div className={`w-12 h-12 flex-shrink-0 ${project.color} border border-mod-fg/20 flex items-center justify-center`}>
-                      <span className="material-symbols-outlined text-mod-fg/50 text-xl">layers</span>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <h3 className={`text-lg font-black text-mod-fg uppercase tracking-tighter truncate ${!project.isActive ? 'line-through opacity-50' : ''}`}>{project.name}</h3>
-                      <p className="text-[9px] text-slate-500 uppercase tracking-widest mt-1">{project.category}</p>
-                      {!project.isActive && <p className="text-[8px] text-red-500 font-black uppercase mt-1">INACTIVO</p>}
-                    </div>
-                    <span className="material-symbols-outlined text-slate-600 group-hover:text-mod-blue transition-colors">chevron_right</span>
-                  </div>
-                  <div className="flex items-center justify-between pt-3 border-t border-mod-border">
-                    <div>
-                      <p className="text-slate-500 text-[8px] font-black uppercase tracking-widest mb-0.5">Tiempo total</p>
-                      <p className="text-mod-blue font-mono font-bold text-sm">{formatTime(totalSeconds)}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-slate-500 text-[8px] font-black uppercase tracking-widest mb-0.5">Operadores</p>
-                      <p className="text-mod-fg font-mono font-bold text-sm">{userCount}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-slate-500 text-[8px] font-black uppercase tracking-widest mb-0.5">Propietario</p>
-                      <p className="text-mod-fg font-bold text-[10px] uppercase truncate max-w-[80px]">{projectOwner?.username ?? '—'}</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <SortableProjectGrid
+          projects={projects}
+          statsFor={statsFor}
+          onSelect={project => onProjectSelect?.(project)}
+          onReorder={handleReorderProjects}
+        />
 
         {showProjectModal && (
           <div className="fixed inset-0 bg-mod-dark/95 backdrop-blur-xl z-[100] flex items-center justify-center p-4" onClick={() => setShowProjectModal(false)}>

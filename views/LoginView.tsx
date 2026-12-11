@@ -4,10 +4,11 @@ import { User } from '../types';
 import { db } from '../services/db';
 
 interface LoginViewProps {
-  onLogin: (user: User, password: string) => void;
+  onLogin: (user: User) => void;
+  notice?: string;
 }
 
-const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
+const LoginView: React.FC<LoginViewProps> = ({ onLogin, notice }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -32,7 +33,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
 
     try {
       const user = await db.login(username, password);
-      onLogin(user, password);
+      onLogin(user);
     } catch (e: any) {
       console.error(e);
       if (e.message.startsWith('INVALID_CREDENTIALS')) {
@@ -69,6 +70,12 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
             <span className={`w-1.5 h-1.5 rounded-full ${serverStatus === 'online' ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`}></span>
             Server: {serverStatus.toUpperCase()}
           </div>
+
+          {notice && (
+            <div className="mb-6 p-3 border border-amber-500 bg-amber-900/10 text-amber-500 text-[10px] font-bold uppercase tracking-widest">
+              {notice}
+            </div>
+          )}
 
           <form onSubmit={handleLogin} className="space-y-6">
             <div>

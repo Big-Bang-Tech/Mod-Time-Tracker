@@ -14,8 +14,7 @@ import AdminDashboardView from './views/AdminDashboardView';
 import WeeklyHistoryView from './views/WeeklyHistoryView';
 import MovementsView from './views/MovementsView';
 import { View, Project, DailyLog, User, Role } from './types';
-import { db } from './services/db';
-import { ActorProvider } from './hooks/useActor';
+import { db, isUnauthenticated } from './services/db';
 
 const VIBRANT_COLORS = [
   'vibrant-red', 'vibrant-blue', 'vibrant-green', 'vibrant-orange', 
@@ -51,8 +50,7 @@ const App: React.FC = () => {
   const isCommittingRef = useRef(false);
   // Fecha (toDateString) en la que ya se hizo el auto-guardado de las 23:59
   const autoSaveDoneRef = useRef<string | null>(null);
-  // Acting user's password: in-memory only, never persisted (see hooks/useActor.tsx)
-  const passwordRef = useRef<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState('');
 
   useEffect(() => { projectsRef.current = projects; }, [projects]);
 
@@ -72,17 +70,36 @@ const App: React.FC = () => {
   };
 
   useEffect(() => {
-    db.init().then(() => {
-      const savedSession = localStorage.getItem('mod_tracker_session');
-      if (savedSession) {
-        const { password: _legacyPassword, ...user } = JSON.parse(savedSession);
-        // Strip any password persisted by older versions and re-save the sanitized session
-        localStorage.setItem('mod_tracker_session', JSON.stringify(user));
-        setCurrentUser(user);
-        if (user.role === Role.ADMIN) setCurrentView(View.ADMIN_DASHBOARD);
-        else setCurrentView(View.REPORTS);
-      }
+    // A 401 UNAUTHENTICATED anywhere ends the session locally (the token is already cleared by db)
+    db.onUnauthorized(() => {
+      localStorage.removeItem('mod_tracker_session');
+      setCurrentUser(null);
+      setProjects([]);
+      setHistoricalLogs([]);
+      setCurrentView(View.DASHBOARD);
+      setLoginNotice('Tu sesión ha caducado. Vuelve a iniciar sesión.');
     });
+    db.init().then(async () => {
+      const savedSession = localStorage.getItem('mod_tracker_session');
+      // No token (legacy session or first visit): force a fresh login
+      if (!db.hasToken()) {
+        localStorage.removeItem('mod_tracker_session');
+        return;
+      }
+      let user: User | null = savedSession ? JSON.parse(savedSession) : null;
+      try {
+        user = await db.me();
+        localStorage.setItem('mod_tracker_session', JSON.stringify(user));
+      } catch (e) {
+        // 401 is handled by the global hook; on network errors keep the cached user
+        if (isUnauthenticated(e)) return;
+      }
+      if (!user) return;
+      setCurrentUser(user);
+      if (user.role === Role.ADMIN) setCurrentView(View.ADMIN_DASHBOARD);
+      else setCurrentView(View.REPORTS);
+    });
+    return () => db.onUnauthorized(null);
   }, []);
 
   // Admin no tiene Terminal ni Estadísticas: redirigir al Panel Global
@@ -106,9 +123,9 @@ const App: React.FC = () => {
 
   const refreshCurrentUserFromServer = async (userId: string) => {
     try {
-      const all = await db.getUsers();
-      const fresh = all.find((u: User) => u.id === userId);
-      if (!fresh) return;
+      // `me` also slides the server-side idle window and detects revoked sessions
+      const fresh = await db.me();
+      if (!fresh || fresh.id !== userId) return;
       setCurrentUser(prev => {
         if (!prev) return prev;
         const merged = { ...prev, ...fresh };
@@ -172,14 +189,12 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogin = (user: User, password: string) => {
-    // Password lives only in memory for this tab; the persisted session is sanitized
-    passwordRef.current = password;
-    const { password: _pw, ...sanitized } = user;
-    setCurrentUser(sanitized);
+  const handleLogin = (user: User) => {
+    setLoginNotice('');
+    setCurrentUser(user);
     if (user.role === Role.ADMIN) setCurrentView(View.ADMIN_DASHBOARD);
     else setCurrentView(View.REPORTS);
-    localStorage.setItem('mod_tracker_session', JSON.stringify(sanitized));
+    localStorage.setItem('mod_tracker_session', JSON.stringify(user));
   };
 
   const commitDailyLogs = useCallback(async () => {
@@ -241,7 +256,12 @@ const App: React.FC = () => {
 
   const handleLogout = async () => {
     handleWakeLock(false);
-    passwordRef.current = null;
+    try {
+      await db.logout();
+    } catch (_) {
+      // Clear locally even if the server call fails
+      db.clearToken();
+    }
     setCurrentUser(null);
     localStorage.removeItem('mod_tracker_session');
     setProjects([]);
@@ -523,7 +543,7 @@ const App: React.FC = () => {
     return `${h}:${m}`;
   };
 
-  if (!currentUser) return <LoginView onLogin={handleLogin} />;
+  if (!currentUser) return <LoginView onLogin={handleLogin} notice={loginNotice} />;
 
   const getHeaderProps = () => {
     const timerSeconds = projects.reduce((acc, p) => acc + p.currentDaySeconds, 0);
@@ -603,7 +623,6 @@ const App: React.FC = () => {
   };
 
   return (
-    <ActorProvider username={currentUser.username} passwordRef={passwordRef}>
     <div className="flex h-screen overflow-hidden bg-mod-dark relative">
       <Sidebar
         currentView={currentView} 
@@ -669,7 +688,6 @@ const App: React.FC = () => {
         />
       )}
     </div>
-    </ActorProvider>
   );
 };
 

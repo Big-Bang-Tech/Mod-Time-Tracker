@@ -2,32 +2,35 @@
 import React, { useState } from 'react';
 import { User } from '../types';
 import { db } from '../services/db';
-import { useActor, isCancelled } from '../hooks/useActor';
 
 interface ProfileViewProps {
   user: User;
 }
 
 const ProfileView: React.FC<ProfileViewProps> = ({ user }) => {
-  const { withActor, remember } = useActor();
+  const [currentPass, setCurrentPass] = useState('');
   const [pass, setPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [msg, setMsg] = useState({ text: '', type: '' });
 
   const handleChangePass = async () => {
+    if (!currentPass) {
+      setMsg({ text: 'INTRODUCE TU CLAVE ACTUAL.', type: 'error' });
+      return;
+    }
     if (!pass || pass !== confirmPass) {
       setMsg({ text: 'LAS CONTRASEÑAS NO COINCIDEN O ESTÁN VACÍAS.', type: 'error' });
       return;
     }
     try {
-      await withActor(actor => db.saveUser({ id: user.id, password: pass }, actor));
-      remember(pass);
+      await db.saveUser({ id: user.id, password: pass }, currentPass);
       setMsg({ text: 'CLAVE DE ACCESO ACTUALIZADA CORRECTAMENTE.', type: 'success' });
+      setCurrentPass('');
       setPass('');
       setConfirmPass('');
-    } catch (e) {
-      if (isCancelled(e)) return;
-      setMsg({ text: 'NO SE PUDO ACTUALIZAR LA CLAVE.', type: 'error' });
+    } catch (e: any) {
+      const wrong = String(e?.message ?? '').startsWith('INVALID_CREDENTIALS');
+      setMsg({ text: wrong ? 'LA CLAVE ACTUAL ES INCORRECTA.' : 'NO SE PUDO ACTUALIZAR LA CLAVE.', type: 'error' });
     }
   };
 
@@ -48,6 +51,10 @@ const ProfileView: React.FC<ProfileViewProps> = ({ user }) => {
         </div>
 
         <div className="space-y-4">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2">Clave Actual</label>
+            <input type="password" value={currentPass} onChange={e=>setCurrentPass(e.target.value)} className="w-full bg-mod-dark border border-mod-border text-mod-fg px-4 py-3 text-sm font-mono focus:border-mod-fg outline-none" />
+          </div>
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2">Nueva Clave</label>
             <input type="password" value={pass} onChange={e=>setPass(e.target.value)} className="w-full bg-mod-dark border border-mod-border text-mod-fg px-4 py-3 text-sm font-mono focus:border-mod-fg outline-none" />

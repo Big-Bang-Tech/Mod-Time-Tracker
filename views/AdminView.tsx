@@ -1,8 +1,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { db } from '../services/db';
+import { db, isUnauthenticated } from '../services/db';
 import { User, Project, Role, DailyLog } from '../types';
-import { useActor, isCancelled } from '../hooks/useActor';
 import SortableProjectGrid from '../components/SortableProjectGrid';
 
 interface AdminViewProps {
@@ -20,7 +19,6 @@ const VIBRANT_COLORS = [
 ];
 
 const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSelect, externalSelectedId }) => {
-  const { withActor, remember, username: actorUsername } = useActor();
   const [users, setUsers] = useState<User[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [logs, setLogs] = useState<DailyLog[]>([]);
@@ -80,10 +78,9 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
     };
 
     try {
-      await withActor(actor => db.saveUser(newUser, actor));
-      if (editingUser && editingUser.username.toLowerCase() === actorUsername.toLowerCase() && userFormData.password) remember(userFormData.password);
+      await db.saveUser(newUser);
     } catch (e) {
-      if (!isCancelled(e)) alert('No se pudo guardar el usuario. Verifica tus permisos.');
+      if (!isUnauthenticated(e)) alert('No se pudo guardar el usuario. Verifica tus permisos.');
       return;
     }
     setShowUserModal(false);
@@ -134,9 +131,9 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
   const handleDeleteUser = async (id: string) => {
     if (confirm('¿ELIMINAR ESTE OPERADOR? TODOS SUS DATOS SERÁN BORRADOS.')) {
       try {
-        await withActor(actor => db.deleteUser(id, actor));
+        await db.deleteUser(id);
       } catch (e) {
-        if (!isCancelled(e)) alert('No se pudo eliminar el usuario. Verifica tus permisos.');
+        if (!isUnauthenticated(e)) alert('No se pudo eliminar el usuario. Verifica tus permisos.');
         return;
       }
       loadData();
@@ -147,10 +144,10 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
     const next = !(user.canModifyLogs ?? true);
     setUsers(prev => prev.map(u => u.id === user.id ? { ...u, canModifyLogs: next } : u));
     try {
-      await withActor(actor => db.saveUser({ ...user, canModifyLogs: next }, actor));
+      await db.saveUser({ ...user, canModifyLogs: next });
     } catch (e) {
       setUsers(prev => prev.map(u => u.id === user.id ? { ...u, canModifyLogs: !next } : u));
-      if (!isCancelled(e)) alert('No se pudo guardar el permiso. Revisa la conexión.');
+      if (!isUnauthenticated(e)) alert('No se pudo guardar el permiso. Revisa la conexión.');
     }
   };
 
@@ -184,10 +181,10 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
     const prev = projects;
     setProjects(next);
     try {
-      await withActor(actor => db.reorderProjects(next.map(p => p.id), actor));
+      await db.reorderProjects(next.map(p => p.id));
     } catch (e) {
       setProjects(prev);
-      if (!isCancelled(e)) alert('No se pudo guardar el orden. Se ha restaurado el anterior.');
+      if (!isUnauthenticated(e)) alert('No se pudo guardar el orden. Se ha restaurado el anterior.');
     }
   };
 

@@ -1,5 +1,3 @@
-import type { Actor } from '../types';
-
 // Intentamos determinar la base del sitio para que api.php se encuentre siempre en la raíz
 const getApiUrl = () => {
   const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -15,6 +13,9 @@ const isLocal = () =>
   window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
 const LOG_OVERRIDES_KEY = 'mod_tracker_log_overrides';
+const TOKEN_KEY = 'mod_tracker_token';
+const SESSION_KEY = 'mod_tracker_session';
+const MOCK_TOKEN = 'local-mock';
 
 function getLogOverrides(): Record<string, { date: string; durationSeconds: number; comment?: string | null }> {
   try {
@@ -57,8 +58,18 @@ const LOCAL_MOCK_PROJECTS = [
   { id: 'PJ-DEMO-8', name: 'Admin Core', category: 'Operations', color: 'vibrant-yellow' },
 ];
 
+/** True when the error is the session-expired 401 already handled by the global hook. */
+export const isUnauthenticated = (e: any): boolean => String(e?.message ?? '').startsWith('UNAUTHENTICATED');
+
 export class DBService {
   private _dbConnected = false;
+  private _onUnauthorized: (() => void) | null = null;
+
+  setToken(token: string) { localStorage.setItem(TOKEN_KEY, token); }
+  clearToken() { localStorage.removeItem(TOKEN_KEY); }
+  hasToken(): boolean { return !!localStorage.getItem(TOKEN_KEY); }
+  onUnauthorized(cb: (() => void) | null) { this._onUnauthorized = cb; }
+  private isMock() { return isLocal() && !this._dbConnected; }
 
   private async request(action: string, method: string = 'GET', body?: any) {
     const baseUrl = API_URL.startsWith('/') ? API_URL : `/${API_URL}`;
@@ -67,10 +78,14 @@ export class DBService {
       : `${baseUrl}?action=${action}${method === 'DELETE' ? `&id=${body}` : ''}`;
     
     try {
-      const options: RequestInit = {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-      };
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (token) {
+        // Both headers: some hosts (Plesk/FastCGI) strip Authorization
+        headers['Authorization'] = `Bearer ${token}`;
+        headers['X-Auth-Token'] = token;
+      }
+      const options: RequestInit = { method, headers };
       if (body && method !== 'GET' && method !== 'DELETE') options.body = JSON.stringify(body);
 
       const response = await fetch(fullUrl, options);
@@ -88,6 +103,11 @@ export class DBService {
         throw new Error("El servidor no devolvió JSON.");
       }
 
+      // Only UNAUTHENTICATED means the session is gone; INVALID_CREDENTIALS must not log the user out
+      if (response.status === 401 && data.error === 'UNAUTHENTICATED') {
+        this.clearToken();
+        this._onUnauthorized?.();
+      }
       if (data.error) throw new Error(`${data.error}: ${data.details || ''}`);
       return data;
     } catch (e: any) {
@@ -129,12 +149,34 @@ export class DBService {
   }
 
   async login(username: string, password: string): Promise<any> {
-    if (isLocal() && !this._dbConnected) {
+    if (this.isMock()) {
       const m = LOCAL_MOCK_USERS.find(u => u.username.toLowerCase() === username.toLowerCase() && u.password === password);
       if (!m) throw new Error('INVALID_CREDENTIALS: Usuario o contraseña incorrectos.');
+      this.setToken(MOCK_TOKEN);
       return this.mockUsers().find(u => u.id === m.id);
     }
-    return this.mapUser(await this.request('login', 'POST', { username, password }));
+    const res = await this.request('login', 'POST', { username, password });
+    this.setToken(res.token);
+    return this.mapUser(res.user);
+  }
+
+  /** Validates the stored token and returns the fresh user (throws on 401 / network error). */
+  async me(): Promise<any> {
+    if (this.isMock()) {
+      const cached = localStorage.getItem(SESSION_KEY);
+      if (!cached) throw new Error('UNAUTHENTICATED: Sin sesión local.');
+      return JSON.parse(cached);
+    }
+    const res = await this.request('me');
+    return this.mapUser(res.user);
+  }
+
+  async logout(): Promise<void> {
+    try {
+      if (!this.isMock()) await this.request('logout', 'POST', {});
+    } finally {
+      this.clearToken();
+    }
   }
 
   async getUsers(): Promise<any[]> {
@@ -143,19 +185,19 @@ export class DBService {
     return data.map((u: any) => this.mapUser(u));
   }
 
-  async saveUser(user: any, actor?: Actor): Promise<void> {
+  async saveUser(user: any, currentPassword?: string): Promise<void> {
     if (isLocal() && !this._dbConnected) return;
-    return this.request('save_user', 'POST', actor ? { ...user, actor } : user);
+    return this.request('save_user', 'POST', currentPassword ? { ...user, currentPassword } : user);
   }
 
-  async deleteUser(id: string, actor: Actor): Promise<void> {
+  async deleteUser(id: string): Promise<void> {
     if (isLocal() && !this._dbConnected) return;
-    return this.request('delete_user', 'POST', { id, actor });
+    return this.request('delete_user', 'POST', { id });
   }
 
-  async reorderProjects(orderedIds: string[], actor: Actor): Promise<void> {
+  async reorderProjects(orderedIds: string[]): Promise<void> {
     if (isLocal() && !this._dbConnected) return;
-    return this.request('reorder_projects', 'POST', { orderedIds, actor });
+    return this.request('reorder_projects', 'POST', { orderedIds });
   }
 
   async getProjects(userId?: string): Promise<any[]> {

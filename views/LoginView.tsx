@@ -4,7 +4,7 @@ import { User } from '../types';
 import { db } from '../services/db';
 
 interface LoginViewProps {
-  onLogin: (user: User) => void;
+  onLogin: (user: User, password: string) => void;
 }
 
 const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
@@ -31,22 +31,13 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin }) => {
     setLoading(true);
 
     try {
-      const allUsers = await db.getUsers();
-      const user = allUsers.find(u =>
-        u.username.toLowerCase() === username.toLowerCase() &&
-        u.password === password
-      );
-
-      if (user) {
-        user.lastLogin = new Date().toISOString();
-        await db.saveUser(user);
-        onLogin(user);
-      } else {
-        setError('CREDENCIALES INCORRECTAS O USUARIO INEXISTENTE.');
-      }
+      const user = await db.login(username, password);
+      onLogin(user, password);
     } catch (e: any) {
       console.error(e);
-      if (e.message.includes('404')) {
+      if (e.message.startsWith('INVALID_CREDENTIALS')) {
+        setError('CREDENCIALES INCORRECTAS O USUARIO INEXISTENTE.');
+      } else if (e.message.includes('404')) {
         setError('ERROR 404: El archivo api.php no se encuentra en el servidor Plesk.');
       } else {
         setError(`FALLO DE CONEXIÓN: ${e.message || 'El servidor MySQL no responde'}`);

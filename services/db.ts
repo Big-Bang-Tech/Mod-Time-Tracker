@@ -1,3 +1,5 @@
+import type { Actor } from '../types';
+
 // Intentamos determinar la base del sitio para que api.php se encuentre siempre en la raíz
 const getApiUrl = () => {
   const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -109,40 +111,46 @@ export class DBService {
     await this.checkConnection();
   }
 
-  async getUsers(): Promise<any[]> {
-    if (isLocal() && !this._dbConnected) {
-      return LOCAL_MOCK_USERS.map(u => ({
-        id: u.id,
-        username: u.username,
-        password: u.password,
-        role: u.role,
-        avatarSeed: u.avatarSeed,
-        lastLogin: u.lastLogin,
-        projectOrder: u.projectOrder ?? [],
-        canModifyLogs: true
-      }));
-    }
-    const data = await this.request('get_users');
-    return data.map((u: any) => ({
+  // Maps a server user row (snake_case, never contains password) to the client shape
+  private mapUser(u: any) {
+    return {
       id: u.id,
       username: u.username,
-      password: u.password,
       role: u.role,
       avatarSeed: u.avatar_seed,
       lastLogin: u.last_login,
       projectOrder: JSON.parse(u.project_order || '[]'),
       canModifyLogs: u.can_modify_logs === undefined || u.can_modify_logs === null ? true : parseInt(u.can_modify_logs) === 1
-    }));
+    };
   }
 
-  async saveUser(user: any): Promise<void> {
-    if (isLocal() && !this._dbConnected) return;
-    return this.request('save_user', 'POST', user);
+  private mockUsers() {
+    return LOCAL_MOCK_USERS.map(({ password: _pw, ...u }) => ({ ...u, projectOrder: u.projectOrder ?? [], canModifyLogs: true }));
   }
 
-  async deleteUser(id: string): Promise<void> {
+  async login(username: string, password: string): Promise<any> {
+    if (isLocal() && !this._dbConnected) {
+      const m = LOCAL_MOCK_USERS.find(u => u.username.toLowerCase() === username.toLowerCase() && u.password === password);
+      if (!m) throw new Error('INVALID_CREDENTIALS: Usuario o contraseña incorrectos.');
+      return this.mockUsers().find(u => u.id === m.id);
+    }
+    return this.mapUser(await this.request('login', 'POST', { username, password }));
+  }
+
+  async getUsers(): Promise<any[]> {
+    if (isLocal() && !this._dbConnected) return this.mockUsers();
+    const data = await this.request('get_users');
+    return data.map((u: any) => this.mapUser(u));
+  }
+
+  async saveUser(user: any, actor?: Actor): Promise<void> {
     if (isLocal() && !this._dbConnected) return;
-    return this.request('delete_user', 'DELETE', id);
+    return this.request('save_user', 'POST', actor ? { ...user, actor } : user);
+  }
+
+  async deleteUser(id: string, actor: Actor): Promise<void> {
+    if (isLocal() && !this._dbConnected) return;
+    return this.request('delete_user', 'POST', { id, actor });
   }
 
   async getProjects(userId?: string): Promise<any[]> {

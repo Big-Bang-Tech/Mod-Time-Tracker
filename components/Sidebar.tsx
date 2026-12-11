@@ -23,6 +23,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentView, isOpen, onClose, onViewC
     { id: View.ADMIN_USERS, label: 'Operadores', icon: 'group', role: 'ADMIN' as const },
     { id: View.ADMIN_PROJECTS, label: 'Proyectos Global', icon: 'layers', role: 'ADMIN' as const },
     { id: View.ADMIN_STATS, label: 'Estadísticas', icon: 'monitoring', role: 'ADMIN' as const },
+    { id: View.PROFILE, label: 'Mi Perfil', icon: 'person', role: 'all' as const },
   ];
 
   const adminHiddenViews = [View.DASHBOARD, View.ADMIN_STATS, View.REPORTS];

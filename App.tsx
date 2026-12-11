@@ -15,6 +15,7 @@ import WeeklyHistoryView from './views/WeeklyHistoryView';
 import MovementsView from './views/MovementsView';
 import { View, Project, DailyLog, User, Role } from './types';
 import { db } from './services/db';
+import { ActorProvider } from './hooks/useActor';
 
 const VIBRANT_COLORS = [
   'vibrant-red', 'vibrant-blue', 'vibrant-green', 'vibrant-orange', 
@@ -50,6 +51,8 @@ const App: React.FC = () => {
   const isCommittingRef = useRef(false);
   // Fecha (toDateString) en la que ya se hizo el auto-guardado de las 23:59
   const autoSaveDoneRef = useRef<string | null>(null);
+  // Acting user's password: in-memory only, never persisted (see hooks/useActor.tsx)
+  const passwordRef = useRef<string | null>(null);
 
   useEffect(() => { projectsRef.current = projects; }, [projects]);
 
@@ -72,7 +75,9 @@ const App: React.FC = () => {
     db.init().then(() => {
       const savedSession = localStorage.getItem('mod_tracker_session');
       if (savedSession) {
-        const user = JSON.parse(savedSession);
+        const { password: _legacyPassword, ...user } = JSON.parse(savedSession);
+        // Strip any password persisted by older versions and re-save the sanitized session
+        localStorage.setItem('mod_tracker_session', JSON.stringify(user));
         setCurrentUser(user);
         if (user.role === Role.ADMIN) setCurrentView(View.ADMIN_DASHBOARD);
         else setCurrentView(View.REPORTS);
@@ -106,8 +111,7 @@ const App: React.FC = () => {
       if (!fresh) return;
       setCurrentUser(prev => {
         if (!prev) return prev;
-        // Conservar la password local (el servidor la devuelve igual, pero por si acaso)
-        const merged = { ...prev, ...fresh, password: prev.password };
+        const merged = { ...prev, ...fresh };
         // Solo persistir/actualizar si algún campo realmente cambió
         const changed = JSON.stringify(prev) !== JSON.stringify(merged);
         if (changed) {
@@ -168,11 +172,14 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogin = (user: User) => {
-    setCurrentUser(user);
+  const handleLogin = (user: User, password: string) => {
+    // Password lives only in memory for this tab; the persisted session is sanitized
+    passwordRef.current = password;
+    const { password: _pw, ...sanitized } = user;
+    setCurrentUser(sanitized);
     if (user.role === Role.ADMIN) setCurrentView(View.ADMIN_DASHBOARD);
     else setCurrentView(View.REPORTS);
-    localStorage.setItem('mod_tracker_session', JSON.stringify(user));
+    localStorage.setItem('mod_tracker_session', JSON.stringify(sanitized));
   };
 
   const commitDailyLogs = useCallback(async () => {
@@ -234,6 +241,7 @@ const App: React.FC = () => {
 
   const handleLogout = async () => {
     handleWakeLock(false);
+    passwordRef.current = null;
     setCurrentUser(null);
     localStorage.removeItem('mod_tracker_session');
     setProjects([]);
@@ -595,8 +603,9 @@ const App: React.FC = () => {
   };
 
   return (
+    <ActorProvider username={currentUser.username} passwordRef={passwordRef}>
     <div className="flex h-screen overflow-hidden bg-mod-dark relative">
-      <Sidebar 
+      <Sidebar
         currentView={currentView} 
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
@@ -660,6 +669,7 @@ const App: React.FC = () => {
         />
       )}
     </div>
+    </ActorProvider>
   );
 };
 

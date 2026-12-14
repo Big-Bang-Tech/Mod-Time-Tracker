@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
+import { arrayMove } from '@dnd-kit/sortable';
 import { Project, User, Role } from '../types';
+import SortableGrid, { preventDragStart } from '../components/SortableGrid';
+
+type DashboardProject = Project & { sessionOrigin?: string; isHiddenForUser?: boolean; sessionComment?: string };
 
 interface DashboardGridProps {
-  projects: (Project & { sessionOrigin?: string; isHiddenForUser?: boolean; sessionComment?: string })[];
+  projects: DashboardProject[];
   manualTodayByProject?: Record<string, number>;
   currentUser: User;
   showHidden: boolean;
@@ -32,8 +36,6 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
   onResetProject,
   onAdjustTimer
 }) => {
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [localOrder, setLocalOrder] = useState<string[] | null>(null);
   const [commentFocusedId, setCommentFocusedId] = useState<string | null>(null);
   const isAdmin = currentUser.role === Role.ADMIN;
 
@@ -56,7 +58,7 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
     return `+${m}m`;
   };
 
-  const currentOrder = localOrder || currentUser.projectOrder || projects.map(p => p.id);
+  const currentOrder = currentUser.projectOrder || projects.map(p => p.id);
   const fullOrder = Array.from(new Set([...currentOrder, ...projects.map(p => p.id)]));
   const sortedProjects = [...projects].sort((a, b) => fullOrder.indexOf(a.id) - fullOrder.indexOf(b.id));
   
@@ -68,36 +70,16 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
     return showHidden || !isActuallyHidden;
   });
 
-  const handleDragStart = (e: React.DragEvent, id: string) => {
-    setDraggedId(id);
-    setLocalOrder(fullOrder);
-    e.dataTransfer.effectAllowed = 'move';
-    const img = new Image();
-    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-    e.dataTransfer.setDragImage(img, 0, 0);
-  };
-
-  const handleDragEnter = (e: React.DragEvent, targetId: string) => {
-    if (!draggedId || draggedId === targetId) return;
-    const newOrder = [...fullOrder];
-    const oldIndex = newOrder.indexOf(draggedId);
-    const newIndex = newOrder.indexOf(targetId);
-    if (oldIndex !== -1 && newIndex !== -1) {
-      newOrder.splice(oldIndex, 1);
-      newOrder.splice(newIndex, 0, draggedId);
-      setLocalOrder(newOrder);
-    }
-  };
-
-  const handleDragEnd = () => {
-    if (draggedId && localOrder) onReorderProjects(localOrder);
-    setDraggedId(null);
-    setLocalOrder(null);
+  // Move within the full order (hidden/inactive projects included) so their positions are kept.
+  const handleReorder = (activeId: string, overId: string) => {
+    const from = fullOrder.indexOf(activeId);
+    const to = fullOrder.indexOf(overId);
+    if (from < 0 || to < 0 || from === to) return;
+    onReorderProjects(arrayMove(fullOrder, from, to));
   };
 
   const handleResetOrder = () => {
     if (!window.confirm('¿Volver al orden del admin? Se perderá tu orden personalizado.')) return;
-    setLocalOrder(null);
     onReorderProjects([]);
   };
 
@@ -125,27 +107,39 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 landscape:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-3 lg:gap-4 xl:gap-6 transition-all duration-300">
-        {filteredProjects.map((project) => {
+      <SortableGrid
+        items={filteredProjects}
+        getId={p => p.id}
+        getLabel={p => p.name}
+        onReorder={handleReorder}
+        onActivate={p => { if (p.isActive !== false) onToggleTimer(p.id); }}
+        gridClassName="grid grid-cols-2 landscape:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-3 lg:gap-4 xl:gap-6 transition-all duration-300"
+        instructions="Para reordenar este proyecto, pulsa Espacio, muévelo con las flechas y vuelve a pulsar Espacio para soltarlo. Escape cancela. Enter inicia o pausa el contador."
+        trailing={filteredProjects.length < 12 && (
+          <div
+            onClick={onNewProject}
+            className="border-2 border-dashed border-mod-border hover:border-mod-fg/50 flex flex-col items-center justify-center aspect-square text-slate-500 hover:text-mod-fg transition-all bg-mod-card/20"
+          >
+            <span className="material-symbols-outlined text-3xl">add</span>
+            <span className="text-[8px] font-black uppercase mt-2">Nuevo</span>
+          </div>
+        )}
+        renderItem={(project, { isDragging, isOverlay }) => {
           const isRunning = project.status === 'Running';
           const isHidden = project.isHiddenForUser;
           const isInactive = project.isActive === false;
           const isLight = ['vibrant-cyan', 'vibrant-yellow', 'vibrant-lime', 'vibrant-emerald'].includes(project.color);
 
           return (
-            <div 
-              key={project.id}
-              draggable
-              onDragStart={(e) => handleDragStart(e, project.id)}
-              onDragEnter={(e) => handleDragEnter(e, project.id)}
-              onDragEnd={handleDragEnd}
+            <div
               className={`
-                group relative flex flex-col justify-between aspect-square p-4 lg:p-5 xl:p-8 cursor-pointer transition-all duration-300
-                ${project.color} ${isRunning ? 'active-project-card scale-[1.03]' : 'opacity-90 hover:brightness-110'}
+                group relative flex flex-col justify-between aspect-square p-4 lg:p-5 xl:p-8 transition-all duration-300
+                ${isOverlay ? 'cursor-grabbing' : 'cursor-pointer'}
+                ${project.color} ${isRunning && !isOverlay ? 'active-project-card scale-[1.03]' : 'opacity-90 hover:brightness-110'}
                 ${isLight ? 'text-black' : 'text-mod-fg'}
                 ${isHidden || isInactive ? 'grayscale opacity-30 brightness-50' : ''}
+                ${isDragging ? '!opacity-30 outline-dashed outline-2 outline-offset-2 outline-mod-fg' : ''}
               `}
-              onClick={() => !isInactive && onToggleTimer(project.id)}
             >
               <div className="flex justify-between items-start">
                 <div className="flex flex-col gap-1">
@@ -159,7 +153,7 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
                   )}
                 </div>
                 
-                <div className="flex items-center gap-1.5 lg:gap-2">
+                <div className="flex items-center gap-1.5 lg:gap-2" {...preventDragStart}>
                   {!isInactive && (
                     <>
                       <button 
@@ -197,7 +191,7 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
 
               {/* Comentario de sesión: solo cuando el tiempo no es cero (iniciado o pausado) */}
               {(project.currentDaySeconds > 0) && onCommentChange && (
-                <div className="min-h-0 py-1 pointer-events-auto" onClick={e => e.stopPropagation()}>
+                <div className="min-h-0 py-1 pointer-events-auto" onClick={e => e.stopPropagation()} {...preventDragStart}>
                   <input
                     type="text"
                     value={(project as Project & { sessionComment?: string }).sessionComment ?? ''}
@@ -221,7 +215,7 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
                     </span>
                   )}
                   {(project.currentDaySeconds > 0) && onAdjustTimer && (
-                    <div className="flex items-center gap-0.5 pointer-events-auto" onClick={e => e.stopPropagation()}>
+                    <div className="flex items-center gap-0.5 pointer-events-auto" onClick={e => e.stopPropagation()} {...preventDragStart}>
                       <button
                         type="button"
                         onClick={() => onAdjustTimer(project.id, -60)}
@@ -245,6 +239,7 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
                     <button
                       type="button"
                       onClick={e => { e.stopPropagation(); onResetProject(project.id); }}
+                      {...preventDragStart}
                       className={`pointer-events-auto shrink-0 px-2 py-1 text-[7px] lg:text-[8px] font-black uppercase border ${isLight ? 'border-black/30 hover:bg-black hover:text-mod-fg' : 'border-mod-fg/30 hover:bg-mod-fg hover:text-mod-dark'}`}
                       title="Poner contador a cero"
                     >
@@ -255,18 +250,8 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
               </div>
             </div>
           );
-        })}
-        
-        {filteredProjects.length < 12 && (
-          <div 
-            onClick={onNewProject}
-            className="border-2 border-dashed border-mod-border hover:border-mod-fg/50 flex flex-col items-center justify-center aspect-square text-slate-500 hover:text-mod-fg transition-all bg-mod-card/20"
-          >
-            <span className="material-symbols-outlined text-3xl">add</span>
-            <span className="text-[8px] font-black uppercase mt-2">Nuevo</span>
-          </div>
-        )}
-      </div>
+        }}
+      />
     </div>
   );
 };

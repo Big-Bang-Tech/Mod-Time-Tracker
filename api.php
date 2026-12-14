@@ -11,16 +11,6 @@ ini_set('display_errors', 0);
 const PASSWORD_ALGO = PASSWORD_BCRYPT;
 const PASSWORD_OPTIONS = ['cost' => 12];
 
-header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Auth-Token, X-Requested-With");
-header("Content-Type: application/json; charset=UTF-8");
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit;
-}
-
 // Configuración: prioridad a variables de entorno del servidor; si no existen,
 // se lee de config.php (archivo NO versionado, ver config.example.php).
 // No se incluyen credenciales por defecto en el código fuente.
@@ -38,6 +28,35 @@ function cfg(string $key, array $fileConfig, ?string $default = null): ?string {
         return (string)$fileConfig[$key];
     }
     return $default;
+}
+
+// Cabeceras de seguridad en todas las respuestas.
+header("X-Content-Type-Options: nosniff");
+header("Cache-Control: no-store");
+header("X-Frame-Options: DENY");
+header("Referrer-Policy: no-referrer");
+
+// CORS: sin comodín. La SPA es del mismo origen y la extensión usa permisos de host, así que no
+// necesitan CORS. Solo se devuelve Access-Control-Allow-Origin si el Origin de la petición está en
+// ALLOWED_ORIGINS (lista separada por comas, en entorno o config.php).
+header("Vary: Origin");
+$requestOrigin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if (is_string($requestOrigin) && $requestOrigin !== '') {
+    foreach (explode(',', (string)cfg('ALLOWED_ORIGINS', $fileConfig, '')) as $allowed) {
+        $allowed = rtrim(trim($allowed), '/');
+        if ($allowed !== '' && $allowed !== '*' && $allowed === $requestOrigin) {
+            header("Access-Control-Allow-Origin: " . $requestOrigin);
+            break;
+        }
+    }
+}
+header("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Auth-Token, X-Requested-With");
+header("Content-Type: application/json; charset=UTF-8");
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit;
 }
 
 $host    = cfg('DB_HOST', $fileConfig);
@@ -63,7 +82,9 @@ try {
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
 } catch (PDOException $e) {
-    echo json_encode(["error" => "DB_CONNECTION_FAILED", "details" => $e->getMessage()]);
+    // El mensaje real puede incluir host/usuario: solo al log del servidor, nunca al cliente.
+    error_log('MOD Tracker: DB_CONNECTION_FAILED: ' . $e->getMessage());
+    echo json_encode(["error" => "DB_CONNECTION_FAILED", "details" => "No se pudo conectar con la base de datos."]);
     exit;
 }
 
@@ -156,10 +177,20 @@ try {
         INDEX idx_sessions_expires (expires_at)
     ) ENGINE=InnoDB;");
 
-    // Usuario Admin por defecto
-    $stmt = $pdo->prepare("SELECT COUNT(*) FROM users WHERE username = 'Admin'");
-    $stmt->execute();
-    if ($stmt->fetchColumn() == 0) {
+    // 7. Intentos de login fallidos (limitación de fuerza bruta, ver action=login)
+    $pdo->exec("CREATE TABLE IF NOT EXISTS login_attempts (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(100) NOT NULL,
+        ip VARCHAR(45) NOT NULL,
+        attempted_at DATETIME NOT NULL,
+        INDEX idx_login_attempts_user (username, attempted_at),
+        INDEX idx_login_attempts_ip (ip, attempted_at)
+    ) ENGINE=InnoDB;");
+
+    // Usuario Admin por defecto: solo si la tabla de usuarios está vacía (instalación nueva).
+    // Si se borra o renombra el Admin en una instalación existente, no reaparece.
+    $stmt = $pdo->query("SELECT COUNT(*) FROM users");
+    if ((int)$stmt->fetchColumn() === 0) {
         $pdo->prepare("INSERT INTO users (id, username, password, role, avatar_seed, last_login, project_order) VALUES (?,?,?,?,?,?,?)")
             ->execute(['admin-001', 'Admin', password_hash('123456789', PASSWORD_ALGO, PASSWORD_OPTIONS), 'ADMIN', 'admin-default', date('Y-m-d H:i:s'), '[]']);
     }
@@ -265,7 +296,84 @@ function verifyPassword(string $plain, string $stored): bool {
     return hash_equals($stored, $plain);
 }
 
+function forbidden(string $details = "No tienes permiso para realizar esta operación."): void {
+    jsonError(403, "FORBIDDEN", $details);
+}
+
+// Cuerpo JSON de la petición: debe ser un objeto ({...}); cualquier otra cosa es 400 INVALID_BODY.
+function readJsonObject(): array {
+    $raw = (string)file_get_contents('php://input');
+    $data = json_decode($raw, true);
+    if (!is_array($data) || substr(ltrim($raw), 0, 1) !== '{') {
+        jsonError(400, "INVALID_BODY", "El cuerpo de la petición debe ser un objeto JSON.");
+    }
+    return $data;
+}
+
+// Cancela la transacción abierta (si la hay) y responde con error.
+function abortWith(PDO $pdo, int $code, string $err, string $details): void {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    jsonError($code, $err, $details);
+}
+
+// Duración en segundos: entero (o decimal sin fracción) entre 0 y 86400; null si no es válida.
+function validDuration($v): ?int {
+    if (is_string($v) && preg_match('/^\d{1,6}$/', $v)) $v = (int)$v;
+    if (is_float($v) && is_finite($v) && floor($v) === $v) $v = (int)$v;
+    if (!is_int($v) || $v < 0 || $v > 86400) return null;
+    return $v;
+}
+
+// Fecha de un log: YYYY-MM-DD, o el formato toDateString ("Thu Dec 11 2026") que la SPA y el cron
+// ya guardan en logs.date_str. Se guarda tal cual se recibe.
+function validLogDate($v): bool {
+    if (!is_string($v)) return false;
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m)) return checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+    return (bool)preg_match('/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (0[1-9]|[12]\d|3[01]) \d{4}$/', $v);
+}
+
+function userExists(PDO $pdo, string $id): bool {
+    $st = $pdo->prepare("SELECT 1 FROM users WHERE id = ?");
+    $st->execute([$id]);
+    return (bool)$st->fetchColumn();
+}
+
+// Límite de login: 5 fallos en 15 min por usuario o por IP; el 6.º intento se bloquea (429).
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_WINDOW_MINUTES = 15;
+
+function loginFailureCount(PDO $pdo, string $column, string $value): int {
+    $col = $column === 'ip' ? 'ip' : 'username';
+    $st = $pdo->prepare("SELECT COUNT(*) FROM login_attempts WHERE $col = ? AND attempted_at > UTC_TIMESTAMP() - INTERVAL " . LOGIN_WINDOW_MINUTES . " MINUTE");
+    $st->execute([$value]);
+    return (int)$st->fetchColumn();
+}
+
+// Clave única del contador por usuario: la misma normalización (minúsculas + 100 caracteres) al
+// registrar, contar y borrar, para que nombres largos o no ASCII no esquiven el límite.
+function loginKey(string $username): string {
+    if (function_exists('mb_strtolower')) {
+        return mb_substr(mb_strtolower($username, 'UTF-8'), 0, 100, 'UTF-8');
+    }
+    return substr(strtolower($username), 0, 100);
+}
+
+function recordLoginFailure(PDO $pdo, string $username, string $ip): void {
+    try {
+        $pdo->prepare("INSERT INTO login_attempts (username, ip, attempted_at) VALUES (?, ?, UTC_TIMESTAMP())")
+            ->execute([loginKey($username), substr($ip, 0, 45)]);
+    } catch (Exception $e) {}
+}
+
 $action = $_GET['action'] ?? 'status';
+
+// S1: toda acción exige sesión salvo status, login, logout (idempotente) y cron_autosave
+// (que se protege con CRON_SECRET). Las acciones desconocidas también pasan por la puerta.
+$sess = null;
+if (!in_array($action, ['status', 'login', 'logout', 'cron_autosave'], true)) {
+    $sess = requireSession($pdo);
+}
+$isAdmin = $sess !== null && $sess['role'] === 'ADMIN';
 
 switch($action) {
     case 'status':
@@ -273,25 +381,48 @@ switch($action) {
         break;
 
     case 'get_users':
-        echo json_encode($pdo->query("SELECT " . USER_PUBLIC_COLUMNS . " FROM users")->fetchAll());
+        // Admin ve todos los usuarios; un usuario normal solo el suyo.
+        if ($isAdmin) {
+            echo json_encode($pdo->query("SELECT " . USER_PUBLIC_COLUMNS . " FROM users")->fetchAll());
+        } else {
+            $stmt = $pdo->prepare("SELECT " . USER_PUBLIC_COLUMNS . " FROM users WHERE id = ?");
+            $stmt->execute([$sess['id']]);
+            echo json_encode($stmt->fetchAll());
+        }
         break;
 
     case 'login':
         $data = json_decode(file_get_contents('php://input'), true);
         $u = (is_array($data) && isset($data['username']) && is_string($data['username'])) ? $data['username'] : '';
         $p = (is_array($data) && isset($data['password']) && is_string($data['password'])) ? $data['password'] : '';
+        $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        // Bloqueo antes de verificar la contraseña: un intento bloqueado no se registra ni se evalúa,
+        // así que el bloqueo caduca solo cuando los fallos salen de la ventana de 15 minutos.
+        if (loginFailureCount($pdo, 'username', loginKey($u)) >= LOGIN_MAX_FAILURES
+            || loginFailureCount($pdo, 'ip', $ip) >= LOGIN_MAX_FAILURES) {
+            header("Retry-After: " . (LOGIN_WINDOW_MINUTES * 60));
+            jsonError(429, "TOO_MANY_ATTEMPTS", "Demasiados intentos fallidos. Inténtalo de nuevo en unos minutos.");
+        }
         $stmt = $pdo->prepare("SELECT id, password FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1");
         $stmt->execute([$u]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$row) {
             // Mismo coste que un usuario real para no revelar su existencia por tiempos
             password_verify($p, '$2y$12$wXeXQ/KMypO16SWXXFllvOhriHeRE3BFRtyalM81ySBnfXruRtyRa');
+            recordLoginFailure($pdo, $u, $ip);
             jsonError(401, "INVALID_CREDENTIALS", "Usuario o contraseña incorrectos.");
         }
         $stored = (string)$row['password'];
         if ($u === '' || !verifyPassword($p, $stored)) {
+            recordLoginFailure($pdo, $u, $ip);
             jsonError(401, "INVALID_CREDENTIALS", "Usuario o contraseña incorrectos.");
         }
+        // Un login correcto borra los fallos de ESE usuario (no los de la IP): quien acierta la
+        // contraseña no debe quedar penalizado por sus despistes, pero la cuenta de la IP se mantiene
+        // para que no se pueda "resetear" el límite de un atacante entrando con una cuenta propia.
+        try {
+            $pdo->prepare("DELETE FROM login_attempts WHERE username = ? OR attempted_at <= UTC_TIMESTAMP() - INTERVAL 1 DAY")->execute([loginKey($u)]);
+        } catch (Exception $e) {}
         if (password_get_info($stored)['algoName'] === 'unknown' || password_needs_rehash($stored, PASSWORD_ALGO, PASSWORD_OPTIONS)) {
             $pdo->prepare("UPDATE users SET password = ? WHERE id = ?")->execute([password_hash($p, PASSWORD_ALGO, PASSWORD_OPTIONS), $row['id']]);
         }
@@ -312,17 +443,19 @@ switch($action) {
         break;
 
     case 'me':
-        $sess = requireSession($pdo);
         $stmt = $pdo->prepare("SELECT " . USER_PUBLIC_COLUMNS . " FROM users WHERE id = ?");
         $stmt->execute([$sess['id']]);
         echo json_encode(["user" => $stmt->fetch(PDO::FETCH_ASSOC)]);
         break;
 
     case 'save_user':
-        $actor = requireSession($pdo);
-        $data = json_decode(file_get_contents('php://input'), true);
-        if (!is_array($data) || !isset($data['id']) || !is_string($data['id']) || $data['id'] === '') {
+        $actor = $sess;
+        $data = readJsonObject();
+        if (!isset($data['id']) || !is_string($data['id']) || $data['id'] === '') {
             jsonError(400, "ID_REQUIRED", "Falta el id de usuario.");
+        }
+        if (isset($data['role']) && (!is_string($data['role']) || !in_array($data['role'], ['ADMIN', 'USER'], true))) {
+            jsonError(400, "INVALID_INPUT", "El rol debe ser ADMIN o USER.");
         }
         $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
         $stmt->execute([$data['id']]);
@@ -389,8 +522,14 @@ switch($action) {
         break;
 
     case 'get_projects':
-        $requestUserId = $_GET['userId'] ?? 'none';
-        // Terminal: todos los usuarios ven todos los proyectos activos; el estado (cronómetro, oculto) es por usuario vía user_projects
+        // Con userId (forzado al propio para un no-admin): proyectos visibles para ese usuario
+        // (globales + personales suyos) con su estado de cronómetro. Admin sin userId: todos.
+        $requestUserId = (isset($_GET['userId']) && is_string($_GET['userId']) && $_GET['userId'] !== '') ? $_GET['userId'] : null;
+        if (!$isAdmin) {
+            if ($requestUserId !== null && $requestUserId !== $sess['id']) forbidden();
+            $requestUserId = $sess['id'];
+        }
+        $visible = $requestUserId === null ? '' : 'AND (p.is_global = 1 OR p.creator_id = ?)';
         $stmt = $pdo->prepare("
             SELECT 
                 p.*, 
@@ -400,87 +539,137 @@ switch($action) {
                 up.hidden_by_user
             FROM projects p
             LEFT JOIN user_projects up ON p.id = up.project_id AND up.user_id = ?
-            WHERE p.is_active = 1
+            WHERE p.is_active = 1 $visible
             ORDER BY p.sort_order ASC, p.name ASC
         ");
-        $stmt->execute([$requestUserId]);
+        $stmt->execute($requestUserId === null ? ['none'] : [$requestUserId, $requestUserId]);
         echo json_encode($stmt->fetchAll());
         break;
 
     case 'save_project':
-        $data = json_decode(file_get_contents('php://input'), true);
-        $userId = $data['userId'] ?? null;
-        
-        $pdo->beginTransaction();
-
-        // New projects go first in admin order; existing rows never touch sort_order
-        $nextSort = (int)$pdo->query("SELECT COALESCE(MIN(sort_order), 0) - 1 FROM projects")->fetchColumn();
-
-        // Solo actualizar campos de projects si están presentes y no son NULL/vacíos
-        // Esto previene sobrescribir datos existentes con NULL
-        if (isset($data['name']) && $data['name'] !== null && $data['name'] !== '' && $data['name'] !== 'null') {
-            // Si tenemos name, también necesitamos los otros campos básicos
-            $stmtP = $pdo->prepare("INSERT INTO projects (id, creator_id, name, category, color, is_global, is_active, sort_order) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name), category=VALUES(category), color=VALUES(color), is_global=VALUES(is_global), is_active=VALUES(is_active)");
-            $stmtP->execute([
-                $data['id'], 
-                $data['creatorId'] ?? $userId, 
-                $data['name'], 
-                $data['category'] ?? 'General', 
-                $data['color'] ?? 'vibrant-blue', 
-                isset($data['isGlobal']) ? ($data['isGlobal'] ? 1 : 0) : 0, 
-                isset($data['isActive']) ? (($data['isActive'] === false) ? 0 : 1) : 1,
-                $nextSort
-            ]);
-        } else {
-            // Si no hay name, solo asegurar que el proyecto existe (no actualizar campos)
-            $stmtP = $pdo->prepare("INSERT IGNORE INTO projects (id, creator_id, name, category, color, is_global, is_active, sort_order) VALUES (?,?,?,?,?,?,?,?)");
-            $stmtP->execute([
-                $data['id'],
-                $data['creatorId'] ?? $userId, 
-                'Temporal', 
-                'General', 
-                'vibrant-blue', 
-                0,
-                1,
-                $nextSort
-            ]);
+        $data = readJsonObject();
+        $pid = $data['id'] ?? null;
+        if (!is_string($pid) || $pid === '') jsonError(400, "INVALID_INPUT", "Falta el id del proyecto.");
+        // userId del payload = dueño de la fila de cronómetro. Sin userId no se toca ningún cronómetro.
+        $timerUser = (isset($data['userId']) && $data['userId'] !== '') ? $data['userId'] : null;
+        $payloadCreator = (isset($data['creatorId']) && $data['creatorId'] !== '') ? $data['creatorId'] : null;
+        if (($timerUser !== null && !is_string($timerUser)) || ($payloadCreator !== null && !is_string($payloadCreator))) {
+            jsonError(400, "INVALID_INPUT", "userId y creatorId deben ser cadenas.");
         }
-
-        if ($userId) {
-            // running_since=VALUES(running_since) para que null pare el cronómetro (reset/pausa)
-            $stmtUP = $pdo->prepare("INSERT INTO user_projects (user_id, project_id, running_since, current_day_seconds, session_comment, hidden_by_user) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE running_since=VALUES(running_since), current_day_seconds=VALUES(current_day_seconds), session_comment=COALESCE(VALUES(session_comment), session_comment), hidden_by_user=VALUES(hidden_by_user)");
-            $stmtUP->execute([
-                $userId,
-                $data['id'],
-                $data['runningSince'] ?? null,
-                $data['currentDaySeconds'] ?? 0,
-                $data['sessionComment'] ?? null,
-                isset($data['isHiddenForUser']) ? ($data['isHiddenForUser'] ? 1 : 0) : 0
-            ]);
+        if (!$isAdmin && (($timerUser !== null && $timerUser !== $sess['id']) || ($payloadCreator !== null && $payloadCreator !== $sess['id']))) {
+            forbidden();
         }
-        
-        $pdo->commit();
+        $hasName = isset($data['name']) && $data['name'] !== null && $data['name'] !== '' && $data['name'] !== 'null';
+        $category = isset($data['category']) ? (string)$data['category'] : null;
+        $color = isset($data['color']) ? (string)$data['color'] : null;
+
+        try {
+            $pdo->beginTransaction();
+            $stmtE = $pdo->prepare("SELECT creator_id, is_global FROM projects WHERE id = ? FOR UPDATE");
+            $stmtE->execute([$pid]);
+            $proj = $stmtE->fetch(PDO::FETCH_ASSOC);
+
+            if ($proj) {
+                $owned = $proj['creator_id'] !== null && $proj['creator_id'] === $sess['id'];
+                $isGlobalNow = (int)$proj['is_global'] === 1;
+                if (!$isAdmin && !$isGlobalNow && !$owned) {
+                    abortWith($pdo, 403, "FORBIDDEN", "No tienes permiso para realizar esta operación.");
+                }
+                // Sin name solo se toca el cronómetro del llamante, nunca los metadatos.
+                if ($hasName) {
+                    if ($isAdmin) {
+                        // Solo un admin cambia el ámbito: global, personal de un usuario o traspaso.
+                        $newGlobal = isset($data['isGlobal']) ? ($data['isGlobal'] ? 1 : 0) : (int)$proj['is_global'];
+                        $owner = $proj['creator_id'];
+                        if ($newGlobal === 0) {
+                            $owner = $payloadCreator ?? $proj['creator_id'];
+                            if ($owner === null || $owner === '') {
+                                abortWith($pdo, 400, "INVALID_INPUT", "Un proyecto personal necesita un propietario (creatorId).");
+                            }
+                            if (!userExists($pdo, $owner)) {
+                                abortWith($pdo, 400, "INVALID_INPUT", "El propietario indicado no existe.");
+                            }
+                        }
+                        $active = isset($data['isActive']) ? (($data['isActive'] === false) ? 0 : 1) : null;
+                        $pdo->prepare("UPDATE projects SET name = ?, category = COALESCE(?, category), color = COALESCE(?, color), is_global = ?, creator_id = ?, is_active = COALESCE(?, is_active) WHERE id = ?")
+                            ->execute([$data['name'], $category, $color, $newGlobal, $owner, $active, $pid]);
+                    } elseif ($owned && !$isGlobalNow) {
+                        // El dueño edita solo nombre/categoría/color; is_global, is_active y dueño no se tocan.
+                        $pdo->prepare("UPDATE projects SET name = ?, category = COALESCE(?, category), color = COALESCE(?, color) WHERE id = ?")
+                            ->execute([$data['name'], $category, $color, $pid]);
+                    }
+                }
+            } else {
+                // Proyecto nuevo. Un no-admin solo crea personales suyos y activos, diga lo que diga el payload.
+                if ($isAdmin) {
+                    $newGlobal = ($hasName && isset($data['isGlobal']) && $data['isGlobal']) ? 1 : 0;
+                    $owner = $payloadCreator ?? $timerUser ?? $sess['id'];
+                    if ($newGlobal === 0 && !userExists($pdo, $owner)) {
+                        abortWith($pdo, 400, "INVALID_INPUT", "El propietario indicado no existe.");
+                    }
+                    $active = ($hasName && isset($data['isActive']) && $data['isActive'] === false) ? 0 : 1;
+                } else {
+                    $newGlobal = 0;
+                    $owner = $sess['id'];
+                    $active = 1;
+                }
+                // Los proyectos nuevos van los primeros en el orden de admin; los existentes nunca tocan sort_order
+                $nextSort = (int)$pdo->query("SELECT COALESCE(MIN(sort_order), 0) - 1 FROM projects")->fetchColumn();
+                $pdo->prepare("INSERT INTO projects (id, creator_id, name, category, color, is_global, is_active, sort_order) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id = id")
+                    ->execute([
+                        $pid,
+                        $owner,
+                        $hasName ? $data['name'] : 'Temporal',
+                        $hasName ? ($category ?? 'General') : 'General',
+                        $hasName ? ($color ?? 'vibrant-blue') : 'vibrant-blue',
+                        $newGlobal,
+                        $active,
+                        $nextSort
+                    ]);
+            }
+
+            if ($timerUser !== null) {
+                // running_since=VALUES(running_since) para que null pare el cronómetro (reset/pausa)
+                $stmtUP = $pdo->prepare("INSERT INTO user_projects (user_id, project_id, running_since, current_day_seconds, session_comment, hidden_by_user) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE running_since=VALUES(running_since), current_day_seconds=VALUES(current_day_seconds), session_comment=COALESCE(VALUES(session_comment), session_comment), hidden_by_user=VALUES(hidden_by_user)");
+                $stmtUP->execute([
+                    $timerUser,
+                    $pid,
+                    $data['runningSince'] ?? null,
+                    $data['currentDaySeconds'] ?? 0,
+                    $data['sessionComment'] ?? null,
+                    isset($data['isHiddenForUser']) ? ($data['isHiddenForUser'] ? 1 : 0) : 0
+                ]);
+            }
+            $pdo->commit();
+        } catch (PDOException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            jsonError(500, "SAVE_FAILED", "No se pudo guardar el proyecto.");
+        }
         echo json_encode(["status" => "ok"]);
         break;
 
     case 'update_log':
-        $data = json_decode(file_get_contents('php://input'), true);
-        $logId = $data['id'] ?? '';
-        $newDuration = (int)($data['durationSeconds'] ?? 0);
-        $newDate = $data['date'] ?? '';
-        $newComment = $data['comment'] ?? null;
-        $modifiedByUserId = $data['modifiedByUserId'] ?? null;
-        if (!$logId) { echo json_encode(["error" => "ID_REQUIRED"]); break; }
+        $data = readJsonObject();
+        $logId = (isset($data['id']) && is_string($data['id'])) ? $data['id'] : '';
+        if ($logId === '') jsonError(400, "INVALID_INPUT", "Falta el id del registro.");
+        // El modificador es siempre el usuario de la sesión; un modifiedByUserId ajeno solo vale para admin y se ignora.
+        if (!$isAdmin && isset($data['modifiedByUserId']) && $data['modifiedByUserId'] !== $sess['id']) forbidden();
+        $modifiedByUserId = $sess['id'];
         if (!canUserModifyLog($pdo, $logId, $modifiedByUserId)) {
-            http_response_code(403);
-            echo json_encode(["error" => "FORBIDDEN", "details" => "El usuario no tiene permiso para modificar este registro."]);
-            break;
+            forbidden("El usuario no tiene permiso para modificar este registro.");
         }
+        $newDuration = validDuration($data['durationSeconds'] ?? null);
+        $newDate = $data['date'] ?? null;
+        if ($newDuration === null || !validLogDate($newDate)) {
+            jsonError(400, "INVALID_INPUT", "durationSeconds debe ser un entero entre 0 y 86400 y date una fecha válida (YYYY-MM-DD).");
+        }
+        $newComment = isset($data['comment']) ? (string)$data['comment'] : null;
         $current = $pdo->prepare("SELECT duration_seconds, date_str, comment FROM logs WHERE id = ?");
         $current->execute([$logId]);
         $row = $current->fetch(PDO::FETCH_ASSOC);
-        if ($row && $modifiedByUserId) {
-            $histId = 'HIST-' . $logId . '-' . time();
+        if ($row) {
+            // Sufijo aleatorio: dos ediciones del mismo log en el mismo segundo no deben chocar en la clave primaria
+            $histId = 'HIST-' . $logId . '-' . time() . '-' . bin2hex(random_bytes(2));
             $ins = $pdo->prepare("INSERT INTO log_modification_history (id, log_id, modified_by_user_id, old_duration_seconds, new_duration_seconds, old_date_str, new_date_str, old_comment, new_comment) VALUES (?,?,?,?,?,?,?,?,?)");
             $ins->execute([$histId, $logId, $modifiedByUserId, (int)$row['duration_seconds'], $newDuration, $row['date_str'], $newDate, $row['comment'], $newComment]);
         }
@@ -490,6 +679,7 @@ switch($action) {
         break;
 
     case 'delete_project':
+        if (!$isAdmin) forbidden("Solo un administrador puede eliminar proyectos.");
         $id = $_GET['id'] ?? '';
         if ($id) {
             $pdo->beginTransaction();
@@ -504,8 +694,13 @@ switch($action) {
         break;
 
     case 'get_logs':
-        $userId = $_GET['userId'] ?? null;
-        if ($userId) {
+        // Un usuario solo ve sus logs (userId ajeno = 403); admin ve todos o los de un usuario.
+        $userId = (isset($_GET['userId']) && is_string($_GET['userId']) && $_GET['userId'] !== '') ? $_GET['userId'] : null;
+        if (!$isAdmin) {
+            if ($userId !== null && $userId !== $sess['id']) forbidden();
+            $userId = $sess['id'];
+        }
+        if ($userId !== null) {
             $stmt = $pdo->prepare("SELECT * FROM logs WHERE user_id = ? ORDER BY created_at DESC");
             $stmt->execute([$userId]);
             echo json_encode($stmt->fetchAll());
@@ -515,20 +710,35 @@ switch($action) {
         break;
 
     case 'save_log':
-        $data = json_decode(file_get_contents('php://input'), true);
+        $data = readJsonObject();
+        foreach (['id', 'projectId'] as $k) {
+            if (!isset($data[$k]) || !is_string($data[$k]) || $data[$k] === '') {
+                jsonError(400, "INVALID_INPUT", "Falta el campo obligatorio $k.");
+            }
+        }
+        $duration = validDuration($data['durationSeconds'] ?? null);
+        if ($duration === null || !validLogDate($data['date'] ?? null)) {
+            jsonError(400, "INVALID_INPUT", "durationSeconds debe ser un entero entre 0 y 86400 y date una fecha válida (YYYY-MM-DD).");
+        }
+        // user_id es el usuario de la sesión; solo un admin puede registrar el log a nombre de otro.
+        $logUser = $sess['id'];
+        if (isset($data['userId']) && $data['userId'] !== '' && $data['userId'] !== $sess['id']) {
+            if (!$isAdmin) forbidden();
+            if (!is_string($data['userId'])) jsonError(400, "INVALID_INPUT", "userId debe ser una cadena.");
+            $logUser = $data['userId'];
+        }
         $stmt = $pdo->prepare("INSERT INTO logs (id, user_id, project_id, project_name, date_str, duration_seconds, status, comment) VALUES (?,?,?,?,?,?,?,?)");
-        $stmt->execute([$data['id'], $data['userId'], $data['projectId'], $data['projectName'], $data['date'], $data['durationSeconds'], $data['status'], $data['comment'] ?? null]);
+        $stmt->execute([$data['id'], $logUser, $data['projectId'], $data['projectName'] ?? null, $data['date'], $duration, $data['status'] ?? 'NORMAL', isset($data['comment']) ? (string)$data['comment'] : null]);
         echo json_encode(["status" => "ok"]);
         break;
 
     case 'delete_log':
         $id = $_GET['id'] ?? '';
-        $modifiedByUserId = $_GET['modifiedByUserId'] ?? null;
         if (!$id) { echo json_encode(["error" => "ID_REQUIRED"]); break; }
-        if (!canUserModifyLog($pdo, $id, $modifiedByUserId)) {
-            http_response_code(403);
-            echo json_encode(["error" => "FORBIDDEN", "details" => "El usuario no tiene permiso para borrar este registro."]);
-            break;
+        // El modificador es la sesión; un modifiedByUserId ajeno solo es 403 para no-admin.
+        if (!$isAdmin && isset($_GET['modifiedByUserId']) && $_GET['modifiedByUserId'] !== $sess['id']) forbidden();
+        if (!canUserModifyLog($pdo, $id, $sess['id'])) {
+            forbidden("El usuario no tiene permiso para borrar este registro.");
         }
         $stmt = $pdo->prepare("DELETE FROM logs WHERE id = ?");
         $stmt->execute([$id]);
@@ -536,10 +746,10 @@ switch($action) {
         break;
 
     case 'delete_user':
-        $data = json_decode(file_get_contents('php://input'), true);
-        $id = (is_array($data) && isset($data['id']) && is_string($data['id'])) ? $data['id'] : '';
-        $actor = requireSession($pdo);
+        $actor = $sess;
         if ($actor['role'] !== 'ADMIN') jsonError(403, "FORBIDDEN", "Solo un administrador puede eliminar usuarios.");
+        $data = readJsonObject();
+        $id = (isset($data['id']) && is_string($data['id'])) ? $data['id'] : '';
         if (!$id) jsonError(400, "ID_REQUIRED", "Falta el id de usuario.");
         if ($actor['id'] === $id) jsonError(403, "FORBIDDEN", "No puedes eliminar tu propia cuenta.");
         $pdo->beginTransaction();
@@ -554,10 +764,10 @@ switch($action) {
         break;
 
     case 'reorder_projects':
-        $data = json_decode(file_get_contents('php://input'), true);
-        $actor = requireSession($pdo);
+        $actor = $sess;
         if ($actor['role'] !== 'ADMIN') jsonError(403, "FORBIDDEN", "Solo un administrador puede reordenar proyectos.");
-        $ids = is_array($data) ? ($data['orderedIds'] ?? null) : null;
+        $data = readJsonObject();
+        $ids = $data['orderedIds'] ?? null;
         if (!is_array($ids) || array_values($ids) !== $ids || count($ids) === 0 || count($ids) > 1000
             || count($ids) !== count(array_unique($ids))) {
             jsonError(400, "INVALID_ORDER", "orderedIds debe ser una lista no vacía de ids únicos.");
@@ -638,6 +848,7 @@ switch($action) {
         break;
 
     case 'get_log_modification_history':
+        if (!$isAdmin) forbidden("Solo un administrador puede ver el historial de modificaciones.");
         $logId = $_GET['logId'] ?? '';
         if (!$logId) { echo json_encode([]); break; }
         $stmt = $pdo->prepare("SELECT id, log_id, modified_at, modified_by_user_id, old_duration_seconds, new_duration_seconds, old_date_str, new_date_str, old_comment, new_comment FROM log_modification_history WHERE log_id = ? ORDER BY modified_at DESC");

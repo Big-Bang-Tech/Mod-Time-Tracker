@@ -18,4 +18,10 @@ return [
     // Token secreto para proteger el endpoint de guardado automático (cron_autosave).
     // Genera uno largo y aleatorio y úsalo en la URL del cron: ?action=cron_autosave&token=...
     'CRON_SECRET' => 'CAMBIA_ESTE_TOKEN_POR_UNO_SECRETO',
+
+    // Orígenes a los que se permite CORS (lista separada por comas, sin barra final), p. ej.
+    // 'https://tracker.ejemplo.com,https://otra.ejemplo.com'. Opcional: la SPA es del mismo origen
+    // y la extensión usa permisos de host, así que normalmente se deja vacío (no se envía
+    // Access-Control-Allow-Origin). Nunca se admite '*'. También puede ser variable de entorno.
+    'ALLOWED_ORIGINS' => '',
 ];

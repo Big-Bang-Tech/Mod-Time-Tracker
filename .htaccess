@@ -1,0 +1,20 @@
+# MOD Tracker: no servir configuración, secretos ni código fuente desde la raíz web.
+
+Options -Indexes
+
+# Archivos y carpetas que empiezan por punto (.git, .env, .atl...), salvo .well-known (ACME)
+# <If> es del núcleo de Apache 2.4: no depende de mod_alias ni mod_rewrite.
+<If "%{REQUEST_URI} =~ m#(^|/)\.(?!well-known(/|$))# || %{REQUEST_URI} =~ m#(^|/)(node_modules|odd|mockData)(/|$)#">
+    Require all denied
+</If>
+
+# config.php, plantillas de configuración, documentación y archivos de fuente/build
+<FilesMatch "(^config\.php|\.example\.php$|\.md$|^(package(-lock)?|tsconfig(\..+)?|metadata|composer)\.json$|^composer\.lock$|^vite\.config\..+$|\.(tsx?|map)$|\.(bak|old|orig|save|swp|sql|log|zip)$|~$)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

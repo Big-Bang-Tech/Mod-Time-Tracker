@@ -155,7 +155,15 @@ export class DBService {
       this.setToken(MOCK_TOKEN);
       return this.mockUsers().find(u => u.id === m.id);
     }
-    const res = await this.request('login', 'POST', { username, password });
+    let res;
+    try {
+      res = await this.request('login', 'POST', { username, password });
+    } catch (e: any) {
+      // Expose the server error code (e.g. TOO_MANY_ATTEMPTS) so the UI can map it
+      const code = String(e?.message ?? '').split(':')[0];
+      if (code === 'TOO_MANY_ATTEMPTS') e.code = code;
+      throw e;
+    }
     this.setToken(res.token);
     return this.mapUser(res.user);
   }
@@ -240,9 +248,35 @@ export class DBService {
     }));
   }
 
-  async saveProject(project: any): Promise<void> {
+  /**
+   * mode 'timer' (default): only the caller's timer row; never sends name/scope/owner,
+   *   so a timer save can never change project metadata or reassign an owner.
+   * mode 'create': full payload for a new project (server forces personal for non-admins).
+   * mode 'edit': metadata (id, name, category, color) plus `extra` (isGlobal, creatorId, isActive)
+   *   only when the caller passes them explicitly.
+   */
+  async saveProject(
+    project: any,
+    mode: 'timer' | 'create' | 'edit' = 'timer',
+    extra: { isGlobal?: boolean; creatorId?: string; isActive?: boolean } = {}
+  ): Promise<void> {
     if (isLocal() && !this._dbConnected) return;
-    return this.request('save_project', 'POST', project);
+    let payload: any;
+    if (mode === 'create') {
+      payload = project;
+    } else if (mode === 'edit') {
+      payload = { id: project.id, name: project.name, category: project.category, color: project.color, ...extra };
+    } else {
+      payload = {
+        id: project.id,
+        userId: project.userId,
+        runningSince: project.runningSince,
+        currentDaySeconds: project.currentDaySeconds,
+        sessionComment: project.sessionComment,
+        isHiddenForUser: project.isHiddenForUser
+      };
+    }
+    return this.request('save_project', 'POST', payload);
   }
 
   async deleteProject(id: string): Promise<void> {

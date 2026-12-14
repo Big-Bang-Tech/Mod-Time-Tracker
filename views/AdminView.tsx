@@ -98,15 +98,14 @@ const AdminView: React.FC<AdminViewProps> = ({ type, onUserSelect, onProjectSele
       color: projectFormData.color
     };
 
-    await db.saveProject(updatedProject);
+    await db.saveProject(updatedProject, 'edit');
     setShowProjectModal(false);
     setEditingProject(null);
     loadData();
   };
 
   const handleToggleProjectActive = async (project: Project) => {
-    const updated = { ...project, isActive: !project.isActive };
-    await db.saveProject(updated);
+    await db.saveProject(project, 'edit', { isActive: !project.isActive });
     loadData();
   };
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, Project, DailyLog } from '../types';
-import { db } from '../services/db';
+import { db, isUnauthenticated } from '../services/db';
 
 const PAGE_SIZE = 10;
 
@@ -18,6 +18,9 @@ const AdminProjectDetailView: React.FC<AdminProjectDetailViewProps> = ({ project
   const [filterDateFrom, setFilterDateFrom] = useState<string>('');
   const [filterDateTo, setFilterDateTo] = useState<string>('');
   const [page, setPage] = useState(0);
+  const [assignee, setAssignee] = useState<string>('GLOBAL');
+  const [savingScope, setSavingScope] = useState(false);
+  const [scopeError, setScopeError] = useState('');
 
   useEffect(() => {
     loadData();
@@ -31,9 +34,31 @@ const AdminProjectDetailView: React.FC<AdminProjectDetailViewProps> = ({ project
     ]);
     const found = allProjects.find((p: Project) => p.id === projectId) ?? null;
     setProject(found);
+    setAssignee(found ? (found.isGlobal ? 'GLOBAL' : (found.creatorId ?? 'GLOBAL')) : 'GLOBAL');
     setUsers(allUsers);
     setLogs(allLogs);
     setPage(0);
+  };
+
+  const currentScope = project ? (project.isGlobal ? 'GLOBAL' : (project.creatorId ?? 'GLOBAL')) : 'GLOBAL';
+
+  const handleSaveScope = async () => {
+    if (!project || assignee === currentScope) return;
+    setSavingScope(true);
+    setScopeError('');
+    try {
+      // name is required by the API for any scope change; logs are never moved
+      await db.saveProject(
+        project,
+        'edit',
+        assignee === 'GLOBAL' ? { isGlobal: true } : { isGlobal: false, creatorId: assignee }
+      );
+      await loadData();
+    } catch (e: any) {
+      if (!isUnauthenticated(e)) setScopeError('No se pudo cambiar la asignación. Verifica tus permisos.');
+    } finally {
+      setSavingScope(false);
+    }
   };
 
   const formatTimeFull = (seconds: number) => {
@@ -128,8 +153,6 @@ const AdminProjectDetailView: React.FC<AdminProjectDetailViewProps> = ({ project
     );
   }
 
-  const creator = users.find(u => u.id === project.creatorId);
-
   return (
     <div className="p-10 max-w-[1400px] mx-auto animate-in slide-in-from-right duration-500 pb-20">
       <div className="mb-10 flex items-center gap-6 border-b border-mod-border pb-8">
@@ -159,8 +182,26 @@ const AdminProjectDetailView: React.FC<AdminProjectDetailViewProps> = ({ project
           <p className="text-3xl text-mod-fg font-black font-mono">{projectLogs.length}</p>
         </div>
         <div className="bg-mod-card border border-mod-border p-8">
-          <p className="text-slate-500 text-[9px] font-black uppercase tracking-widest mb-4">Propietario</p>
-          <p className="text-lg text-mod-fg font-bold uppercase truncate">{creator?.username ?? 'Sistema'}</p>
+          <p className="text-slate-500 text-[9px] font-black uppercase tracking-widest mb-4">Asignado a</p>
+          <select
+            value={assignee}
+            onChange={e => setAssignee(e.target.value)}
+            disabled={savingScope}
+            className="w-full bg-mod-dark border border-mod-border text-mod-fg px-3 py-2 text-xs font-bold uppercase tracking-widest focus:border-mod-blue outline-none"
+          >
+            <option value="GLOBAL">Global</option>
+            {users.map(u => (
+              <option key={u.id} value={u.id}>{u.username}</option>
+            ))}
+          </select>
+          <button
+            onClick={handleSaveScope}
+            disabled={savingScope || assignee === currentScope}
+            className="mt-3 w-full bg-mod-fg text-mod-dark font-black py-2 text-[9px] uppercase tracking-[0.3em] hover:bg-mod-blue hover:text-mod-fg transition-all disabled:opacity-30"
+          >
+            {savingScope ? 'Guardando...' : 'Guardar asignación'}
+          </button>
+          {scopeError && <p className="mt-2 text-red-500 text-[9px] font-bold uppercase">{scopeError}</p>}
         </div>
       </div>
 

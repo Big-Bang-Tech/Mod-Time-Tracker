@@ -486,7 +486,7 @@ const App: React.FC = () => {
       color: data.color || editingProject.color
     };
     try {
-      await db.saveProject(updatedProject);
+      await db.saveProject(updatedProject, 'edit');
       setEditingProject(null);
       loadUserData(currentUser.id);
     } catch (e) {
@@ -496,6 +496,7 @@ const App: React.FC = () => {
 
   const handleCreateProject = async (data: any) => {
     if (!currentUser) return;
+    const isGlobalNew = currentUser.role === Role.ADMIN && !!data.isGlobal;
     const newProject: LocalProject = { 
       id: `PJ-${Math.random().toString(36).substr(2, 6).toUpperCase()}`, 
       userId: currentUser.id,
@@ -507,9 +508,9 @@ const App: React.FC = () => {
       usageLevel: 0, 
       totalHours: '0h', 
       status: 'Active', 
-      department: data.isGlobal ? 'GLOBAL' : 'PRIVATE', 
+      department: isGlobalNew ? 'GLOBAL' : 'PRIVATE', 
       currentDaySeconds: 0,
-      isGlobal: data.isGlobal ?? false,
+      isGlobal: isGlobalNew,
       isHiddenForUser: false,
       runningSince: null,
       hiddenBy: [],
@@ -517,7 +518,7 @@ const App: React.FC = () => {
     };
     
     try {
-      await db.saveProject(newProject);
+      await db.saveProject(newProject, 'create');
       setPendingNewProjectId(newProject.id);
       setIsModalOpen(false);
       loadUserData(currentUser.id);
@@ -662,6 +663,7 @@ const App: React.FC = () => {
       {(isModalOpen || editingProject) && (
         <ProjectModal 
           project={editingProject} 
+          isAdmin={currentUser?.role === Role.ADMIN}
           onClose={() => { setIsModalOpen(false); setEditingProject(null); }}
           onSave={(data) => editingProject ? handleUpdateProject(data) : handleCreateProject(data)}
         />
@@ -777,7 +779,7 @@ const ManualTimeModal: React.FC<{ projects: Project[]; onClose: () => void; onSa
   );
 };
 
-const ProjectModal: React.FC<{ project: Project | null; onClose: () => void; onSave: (data: any) => void; }> = ({ project, onClose, onSave }) => {
+const ProjectModal: React.FC<{ project: Project | null; onClose: () => void; onSave: (data: any) => void; isAdmin?: boolean; }> = ({ project, onClose, onSave, isAdmin = false }) => {
   const [formData, setFormData] = useState({ name: project?.name || '', category: project?.category || '', color: project?.color || VIBRANT_COLORS[0], isGlobal: project?.isGlobal ?? false });
   return (
     <div className="fixed inset-0 bg-mod-dark/95 backdrop-blur-md z-[250] flex items-center justify-center p-4" onClick={onClose}>
@@ -786,7 +788,7 @@ const ProjectModal: React.FC<{ project: Project | null; onClose: () => void; onS
         <div className="space-y-4">
           <input autoFocus value={formData.name} onChange={e=>setFormData({...formData, name: e.target.value.toUpperCase()})} className="w-full bg-mod-dark border border-mod-border text-mod-fg p-3 font-mono" placeholder="ID_UNIDAD" />
           <input value={formData.category} onChange={e=>setFormData({...formData, category: e.target.value})} className="w-full bg-mod-dark border border-mod-border text-mod-fg p-3" placeholder="CATEGORÍA" />
-          {!project && (
+          {!project && isAdmin && (
             <div>
               <label className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2">Alcance</label>
               <div className="flex items-center gap-3">
@@ -805,7 +807,7 @@ const ProjectModal: React.FC<{ project: Project | null; onClose: () => void; onS
               <button key={c} onClick={()=>setFormData({...formData, color: c})} className={`h-8 ${c} border ${formData.color === c ? 'border-mod-fg scale-110' : 'border-transparent opacity-50'} transition-all`} />
             ))}
           </div>
-          <button onClick={() => onSave(formData)} className="w-full bg-mod-fg text-mod-dark py-4 font-black uppercase text-[10px] tracking-widest">Confirmar</button>
+          <button onClick={() => onSave(isAdmin ? formData : { ...formData, isGlobal: false })} className="w-full bg-mod-fg text-mod-dark py-4 font-black uppercase text-[10px] tracking-widest">Confirmar</button>
         </div>
       </div>
     </div>

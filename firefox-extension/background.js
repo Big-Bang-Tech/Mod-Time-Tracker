@@ -21,9 +21,11 @@ browser.alarms.create('blinkBadge', { periodInMinutes: 1/60 }); // 1 segundo
 // Función de sincronización en segundo plano
 async function syncInBackground() {
   try {
-    const stored = await browser.storage.local.get(['mod_tracker_session']);
-    
-    if (!stored.mod_tracker_session) {
+    const stored = await browser.storage.local.get(['mod_tracker_session', 'mod_tracker_token']);
+    const token = stored.mod_tracker_token;
+
+    // Sin sesión o sin token (sesión antigua): no hay nada que sincronizar
+    if (!stored.mod_tracker_session || !token) {
       // No hay sesión activa, quitar badge
       browser.browserAction.setBadgeText({ text: '' });
       return;
@@ -37,7 +39,11 @@ async function syncInBackground() {
     url.searchParams.set('action', 'get_projects');
     url.searchParams.set('userId', userId);
 
-    const response = await fetch(url.toString());
+    // Same headers as the popup: some hosts strip Authorization, so X-Auth-Token is sent too.
+    const response = await fetch(url.toString(), {
+      headers: { 'Authorization': `Bearer ${token}`, 'X-Auth-Token': token }
+    });
+    // 401: expired or revoked session; the popup asks for a new login when opened.
     if (!response.ok) return;
 
     const data = await response.json();

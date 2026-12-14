@@ -200,6 +200,9 @@ async function handleLogin(e) {
       if (err.status === 401) {
         throw new Error('Credenciales incorrectas');
       }
+      if (err.status === 429) {
+        throw new Error('Demasiados intentos fallidos. Inténtalo de nuevo en unos minutos.');
+      }
       throw err;
     }
 
@@ -446,17 +449,13 @@ async function handleCommentChange(projectId, comment) {
   try {
     const secondsToSave = project.isRunning ? project.baseSeconds : project.currentDaySeconds;
     
+    // Timer-only save: without `name` the API updates only this user's timer row, never the project metadata.
     const projectData = {
       id: project.id,
-      name: project.name,
-      category: project.category,
-      color: project.color,
       userId: currentUser.id,
       runningSince: project.runningSince,
       currentDaySeconds: secondsToSave,
-      sessionComment: comment || null,
-      isGlobal: false,
-      isActive: true
+      sessionComment: comment || null
     };
     
     await apiService.saveProject(projectData);
@@ -595,18 +594,13 @@ async function toggleTimer(projectId) {
       // Si está detenido, guardar el currentDaySeconds (tiempo total acumulado)
       const secondsToSave = p.isRunning ? p.baseSeconds : p.currentDaySeconds;
       
-      // IMPORTANTE: Enviar TODOS los campos del proyecto para no sobrescribir con NULL
+      // Timer-only save: without `name` the API updates only this user's timer row, never the project metadata.
       const projectData = {
         id: p.id,
-        name: p.name,
-        category: p.category,
-        color: p.color,
         userId: currentUser.id,
         runningSince: p.runningSince,
         currentDaySeconds: secondsToSave,
-        sessionComment: p.sessionComment || null,
-        isGlobal: false, // Por defecto, la extensión no crea proyectos globales
-        isActive: true   // Mantener activo
+        sessionComment: p.sessionComment || null
       };
       
       console.log('Guardando proyecto:', projectData);

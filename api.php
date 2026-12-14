@@ -338,14 +338,24 @@ function userExists(PDO $pdo, string $id): bool {
     return (bool)$st->fetchColumn();
 }
 
-// Límite de login: 5 fallos en 15 min por usuario o por IP; el 6.º intento se bloquea (429).
+// Límite de login en una ventana de 15 min:
+// - 5 fallos para el mismo usuario desde la misma IP bloquean ese par. Va por par y no solo por
+//   usuario para que un tercero no pueda dejar bloqueada una cuenta ajena (p. ej. "Admin").
+// - 50 fallos desde una IP bloquean esa IP. Es más alto porque muchos usuarios pueden compartir IP
+//   (oficina con NAT, proxy delante del servidor) y los despistes de unos no deben bloquear a todos.
 const LOGIN_MAX_FAILURES = 5;
+const LOGIN_MAX_FAILURES_PER_IP = 50;
 const LOGIN_WINDOW_MINUTES = 15;
 
-function loginFailureCount(PDO $pdo, string $column, string $value): int {
-    $col = $column === 'ip' ? 'ip' : 'username';
-    $st = $pdo->prepare("SELECT COUNT(*) FROM login_attempts WHERE $col = ? AND attempted_at > UTC_TIMESTAMP() - INTERVAL " . LOGIN_WINDOW_MINUTES . " MINUTE");
-    $st->execute([$value]);
+function loginFailureCount(PDO $pdo, string $ip, ?string $username = null): int {
+    $sql = "SELECT COUNT(*) FROM login_attempts WHERE ip = ? AND attempted_at > UTC_TIMESTAMP() - INTERVAL " . LOGIN_WINDOW_MINUTES . " MINUTE";
+    $params = [substr($ip, 0, 45)];
+    if ($username !== null) {
+        $sql .= " AND username = ?";
+        $params[] = $username;
+    }
+    $st = $pdo->prepare($sql);
+    $st->execute($params);
     return (int)$st->fetchColumn();
 }
 
@@ -398,8 +408,8 @@ switch($action) {
         $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
         // Bloqueo antes de verificar la contraseña: un intento bloqueado no se registra ni se evalúa,
         // así que el bloqueo caduca solo cuando los fallos salen de la ventana de 15 minutos.
-        if (loginFailureCount($pdo, 'username', loginKey($u)) >= LOGIN_MAX_FAILURES
-            || loginFailureCount($pdo, 'ip', $ip) >= LOGIN_MAX_FAILURES) {
+        if (loginFailureCount($pdo, $ip, loginKey($u)) >= LOGIN_MAX_FAILURES
+            || loginFailureCount($pdo, $ip) >= LOGIN_MAX_FAILURES_PER_IP) {
             header("Retry-After: " . (LOGIN_WINDOW_MINUTES * 60));
             jsonError(429, "TOO_MANY_ATTEMPTS", "Demasiados intentos fallidos. Inténtalo de nuevo en unos minutos.");
         }
@@ -417,11 +427,11 @@ switch($action) {
             recordLoginFailure($pdo, $u, $ip);
             jsonError(401, "INVALID_CREDENTIALS", "Usuario o contraseña incorrectos.");
         }
-        // Un login correcto borra los fallos de ESE usuario (no los de la IP): quien acierta la
-        // contraseña no debe quedar penalizado por sus despistes, pero la cuenta de la IP se mantiene
-        // para que no se pueda "resetear" el límite de un atacante entrando con una cuenta propia.
+        // Un login correcto borra solo los fallos de ESE usuario desde ESA IP: quien acierta la
+        // contraseña no queda penalizado por sus despistes, pero los fallos contra otras cuentas
+        // siguen contando para la IP, así que entrar con una cuenta propia no "resetea" un ataque.
         try {
-            $pdo->prepare("DELETE FROM login_attempts WHERE username = ? OR attempted_at <= UTC_TIMESTAMP() - INTERVAL 1 DAY")->execute([loginKey($u)]);
+            $pdo->prepare("DELETE FROM login_attempts WHERE (username = ? AND ip = ?) OR attempted_at <= UTC_TIMESTAMP() - INTERVAL 1 DAY")->execute([loginKey($u), substr($ip, 0, 45)]);
         } catch (Exception $e) {}
         if (password_get_info($stored)['algoName'] === 'unknown' || password_needs_rehash($stored, PASSWORD_ALGO, PASSWORD_OPTIONS)) {
             $pdo->prepare("UPDATE users SET password = ? WHERE id = ?")->execute([password_hash($p, PASSWORD_ALGO, PASSWORD_OPTIONS), $row['id']]);
@@ -727,8 +737,19 @@ switch($action) {
             if (!is_string($data['userId'])) jsonError(400, "INVALID_INPUT", "userId debe ser una cadena.");
             $logUser = $data['userId'];
         }
+        // El proyecto debe ser visible para el dueño del log (global o personal suyo); un admin puede
+        // usar cualquiera. El nombre guardado sale del proyecto, no del payload.
+        $stmtP = $pdo->prepare("SELECT id, name, is_global, creator_id FROM projects WHERE id = ?");
+        $stmtP->execute([$data['projectId']]);
+        $logProject = $stmtP->fetch(PDO::FETCH_ASSOC);
+        if (!$isAdmin && (!$logProject || ((int)$logProject['is_global'] !== 1 && $logProject['creator_id'] !== $logUser))) {
+            forbidden("No puedes registrar tiempo en este proyecto.");
+        }
+        // Id y nombre canónicos de la fila: la comparación de la BD ignora mayúsculas, el cliente no.
+        $projectId = $logProject ? $logProject['id'] : $data['projectId'];
+        $projectName = $logProject ? $logProject['name'] : (isset($data['projectName']) ? (string)$data['projectName'] : null);
         $stmt = $pdo->prepare("INSERT INTO logs (id, user_id, project_id, project_name, date_str, duration_seconds, status, comment) VALUES (?,?,?,?,?,?,?,?)");
-        $stmt->execute([$data['id'], $logUser, $data['projectId'], $data['projectName'] ?? null, $data['date'], $duration, $data['status'] ?? 'NORMAL', isset($data['comment']) ? (string)$data['comment'] : null]);
+        $stmt->execute([$data['id'], $logUser, $projectId, $projectName, $data['date'], $duration, $data['status'] ?? 'NORMAL', isset($data['comment']) ? (string)$data['comment'] : null]);
         echo json_encode(["status" => "ok"]);
         break;
 

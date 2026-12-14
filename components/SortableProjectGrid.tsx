@@ -2,6 +2,7 @@ import React from 'react';
 import { arrayMove } from '@dnd-kit/sortable';
 import { Project } from '../types';
 import SortableGrid from './SortableGrid';
+import ProjectScopeIcon from './ProjectScopeIcon';
 
 export interface ProjectStats {
   totalSeconds: number;
@@ -30,7 +31,7 @@ const ProjectCard: React.FC<{ project: Project; stats: ProjectStats; className?:
     <div className="p-6 flex flex-col gap-4">
       <div className="flex items-start gap-4">
         <div className={`w-12 h-12 flex-shrink-0 ${project.color} border border-mod-fg/20 flex items-center justify-center`}>
-          <span className="material-symbols-outlined text-mod-fg/50 text-xl">layers</span>
+          <ProjectScopeIcon isGlobal={project.isGlobal} className="text-mod-fg/70 text-xl" />
         </div>
         <div className="flex-1 min-w-0">
           <h3 className={`text-lg font-black text-mod-fg uppercase tracking-tighter truncate ${!project.isActive ? 'line-through opacity-50' : ''}`}>{project.name}</h3>

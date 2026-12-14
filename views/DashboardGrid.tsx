@@ -2,8 +2,26 @@ import React, { useState } from 'react';
 import { arrayMove } from '@dnd-kit/sortable';
 import { Project, User, Role } from '../types';
 import SortableGrid, { preventDragStart } from '../components/SortableGrid';
+import ProjectScopeIcon from '../components/ProjectScopeIcon';
 
 type DashboardProject = Project & { sessionOrigin?: string; isHiddenForUser?: boolean; sessionComment?: string };
+
+type ScopeFilter = 'ALL' | 'GLOBAL' | 'PERSONAL';
+const SCOPE_FILTER_KEY = 'mod_tracker_scope_filter';
+const SCOPE_FILTERS: { value: ScopeFilter; label: string; icon: string }[] = [
+  { value: 'ALL', label: 'Todos', icon: 'apps' },
+  { value: 'GLOBAL', label: 'Globales', icon: 'account_balance' },
+  { value: 'PERSONAL', label: 'Personales', icon: 'account_circle' },
+];
+
+const readScopeFilter = (): ScopeFilter => {
+  try {
+    const stored = localStorage.getItem(SCOPE_FILTER_KEY);
+    return stored === 'GLOBAL' || stored === 'PERSONAL' ? stored : 'ALL';
+  } catch {
+    return 'ALL';
+  }
+};
 
 interface DashboardGridProps {
   projects: DashboardProject[];
@@ -37,7 +55,13 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
   onAdjustTimer
 }) => {
   const [commentFocusedId, setCommentFocusedId] = useState<string | null>(null);
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(readScopeFilter);
   const isAdmin = currentUser.role === Role.ADMIN;
+
+  const changeScopeFilter = (value: ScopeFilter) => {
+    setScopeFilter(value);
+    try { localStorage.setItem(SCOPE_FILTER_KEY, value); } catch { /* storage unavailable: keep in memory */ }
+  };
 
   const formatTimerWithSeconds = (seconds: number, isRunning: boolean) => {
     const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
@@ -67,6 +91,8 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
     const isInactive = p.isActive === false;
     
     if (!isAdmin && isInactive) return false;
+    if (scopeFilter === 'GLOBAL' && !p.isGlobal) return false;
+    if (scopeFilter === 'PERSONAL' && p.isGlobal) return false;
     return showHidden || !isActuallyHidden;
   });
 
@@ -88,6 +114,23 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
       <div className="mb-6 lg:mb-10 flex items-center justify-between">
         <h2 className="text-xl lg:text-4xl font-light text-mod-fg uppercase tracking-tighter">GRID <span className="font-bold">MOD</span></h2>
         <div className="flex items-center gap-2">
+        <div role="group" aria-label="Filtrar por tipo de proyecto" className="flex border border-mod-border">
+          {SCOPE_FILTERS.map(f => {
+            const active = scopeFilter === f.value;
+            return (
+              <button
+                key={f.value}
+                onClick={() => changeScopeFilter(f.value)}
+                aria-pressed={active}
+                title={f.label}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 text-[8px] font-black uppercase tracking-widest transition-colors ${active ? 'bg-mod-fg text-mod-dark' : 'bg-transparent text-slate-500 hover:text-mod-fg'}`}
+              >
+                <span className="material-symbols-outlined text-[12px]">{f.icon}</span>
+                <span className="hidden md:inline">{f.label}</span>
+              </button>
+            );
+          })}
+        </div>
         {currentUser.projectOrder?.length ? (
           <button
             onClick={handleResetOrder}
@@ -143,8 +186,9 @@ const DashboardGrid: React.FC<DashboardGridProps> = ({
             >
               <div className="flex justify-between items-start">
                 <div className="flex flex-col gap-1">
-                  <span className={`text-[7px] lg:text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 ${isRunning ? (isLight ? 'bg-black text-mod-fg' : 'bg-mod-fg text-black') : 'bg-black/20'}`}>
-                    {isRunning ? 'TX' : project.department.slice(0,3)}
+                  <span className={`self-start flex items-center gap-1 text-[7px] lg:text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 ${isRunning ? (isLight ? 'bg-black text-mod-fg' : 'bg-mod-fg text-black') : 'bg-black/20'}`}>
+                    <ProjectScopeIcon isGlobal={project.isGlobal} className="text-xs lg:text-sm xl:text-base" />
+                    {isRunning && 'TX'}
                   </span>
                   {isInactive && (
                     <span className={`text-[6px] lg:text-[8px] font-black uppercase tracking-widest px-1 py-0.5 bg-red-600 text-mod-fg`}>

@@ -89,6 +89,7 @@ Para cambiar el estilo, edita `popup.css`. Las variables CSS en `:root` controla
 - La extensión guarda la sesión (usuario y token, nunca la contraseña) en `browser.storage.local`
 - La sesión caduca tras 7 días sin uso o a los 30 días como máximo; después hay que volver a iniciar sesión
 - Desde la v1.1.0 la extensión requiere la API con sesiones; las versiones anteriores dejan de poder iniciar sesión
+- Desde la v1.2.0 la sincronización en segundo plano (badge) también usa el token; la API exige sesión en todas las peticiones
 - Los tiempos se sincronizan automáticamente cada 15 segundos
 - Solo puede haber un cronómetro activo a la vez (como en la web)
 - La extensión funciona offline parcialmente (muestra tiempos locales) pero requiere conexión para sincronizar
@@ -116,4 +117,4 @@ Este proyecto es privado y de uso interno.
 
 ---
 
-**MOD Time Tracker Extension** v1.1.0
+**MOD Time Tracker Extension** v1.2.0

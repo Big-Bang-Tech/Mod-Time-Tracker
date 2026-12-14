@@ -36,7 +36,9 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin, notice }) => {
       onLogin(user);
     } catch (e: any) {
       console.error(e);
-      if (e.message.startsWith('INVALID_CREDENTIALS')) {
+      if (e.code === 'TOO_MANY_ATTEMPTS' || e.message.startsWith('TOO_MANY_ATTEMPTS')) {
+        setError('Demasiados intentos fallidos. Inténtalo de nuevo en unos minutos.');
+      } else if (e.message.startsWith('INVALID_CREDENTIALS')) {
         setError('CREDENCIALES INCORRECTAS O USUARIO INEXISTENTE.');
       } else if (e.message.includes('404')) {
         setError('ERROR 404: El archivo api.php no se encuentra en el servidor Plesk.');

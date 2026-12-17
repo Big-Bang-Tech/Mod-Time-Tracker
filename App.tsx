@@ -17,9 +17,9 @@ import { View, Project, DailyLog, User, Role } from './types';
 import { db, isUnauthenticated } from './services/db';
 
 const VIBRANT_COLORS = [
-  'vibrant-red', 'vibrant-blue', 'vibrant-green', 'vibrant-orange', 
-  'vibrant-purple', 'vibrant-pink', 'vibrant-cyan', 'vibrant-yellow', 
-  'vibrant-indigo', 'vibrant-emerald', 'vibrant-crimson', 'vibrant-teal', 
+  'vibrant-red', 'vibrant-blue', 'vibrant-green', 'vibrant-orange',
+  'vibrant-purple', 'vibrant-pink', 'vibrant-cyan', 'vibrant-yellow',
+  'vibrant-indigo', 'vibrant-emerald', 'vibrant-crimson', 'vibrant-teal',
   'vibrant-amber', 'vibrant-violet', 'vibrant-lime'
 ];
 
@@ -40,11 +40,15 @@ const App: React.FC = () => {
   const [showHidden, setShowHidden] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [pendingNewProjectId, setPendingNewProjectId] = useState<string | null>(null);
-  
+
+  const [showRescueModal, setShowRescueModal] = useState(false);
+  const [rescuePendingProjects, setRescuePendingProjects] = useState<LocalProject[]>([]);
+  const [rescueDate, setRescueDate] = useState<string>('');
+
   const [projects, setProjects] = useState<LocalProject[]>([]);
   const [historicalLogs, setHistoricalLogs] = useState<DailyLog[]>([]);
   const [lastSaveDate, setLastSaveDate] = useState(new Date().toDateString());
-  
+
   const projectsRef = useRef<LocalProject[]>([]);
   const wakeLockRef = useRef<any>(null);
   const isCommittingRef = useRef(false);
@@ -199,12 +203,31 @@ const App: React.FC = () => {
 
   const commitDailyLogs = useCallback(async () => {
     if (!currentUser) return;
+    await doCommitDailyLogs(new Date().toDateString());
+  }, [currentUser]);
+
+  const commitDailyLogsForDate = useCallback(async (dateStr: string) => {
+    if (!currentUser) return;
+    await doCommitDailyLogs(dateStr);
+  }, [currentUser]);
+
+  const handleRescueConfirm = async () => {
+    if (!currentUser || rescueDate === '') return;
+    setShowRescueModal(false);
+    await doCommitDailyLogs(rescueDate);
+  };
+
+  const handleRescueDismiss = () => {
+    setShowRescueModal(false);
+    setRescuePendingProjects([]);
+    setRescueDate('');
+  };
+
+  const doCommitDailyLogs = async (dateStr: string) => {
     if (isCommittingRef.current) return;
     isCommittingRef.current = true;
 
     try {
-      const today = new Date().toDateString();
-
       const projectsToCommit = projectsRef.current.filter(p => p.currentDaySeconds > 0);
       if (projectsToCommit.length === 0) return;
 
@@ -213,8 +236,8 @@ const App: React.FC = () => {
       for (const project of projectsToCommit) {
         const finalLog: DailyLog & { comment?: string } = {
           id: `LOG-${Math.random().toString(36).substr(2, 6).toUpperCase()}`,
-          userId: currentUser.id,
-          date: today,
+          userId: currentUser!.id,
+          date: dateStr,
           projectId: project.id,
           projectName: project.name,
           durationSeconds: Math.floor(project.currentDaySeconds),
@@ -231,7 +254,7 @@ const App: React.FC = () => {
 
         await db.saveProject({
           ...project,
-          userId: currentUser.id,
+          userId: currentUser!.id,
           runningSince: null,
           currentDaySeconds: 0,
           sessionComment: undefined
@@ -248,11 +271,11 @@ const App: React.FC = () => {
         ));
       }
 
-      loadUserData(currentUser.id);
+      loadUserData(currentUser!.id);
     } finally {
       isCommittingRef.current = false;
     }
-  }, [currentUser]);
+  };
 
   const handleLogout = async () => {
     handleWakeLock(false);
@@ -274,14 +297,32 @@ const App: React.FC = () => {
       const now = new Date();
       const today = now.toDateString();
 
-      // Cambio de día: reseteamos el marcador para permitir el auto-guardado del nuevo día
+      // --- Rescate de emergencia: si cambió el día y NO se hizo ya el auto-guardado
+      // de ayer, mostramos un popup preguntando si quiere persistir el tiempo pendiente
+      // con fecha de AYER.
+      if (today !== lastSaveDate && autoSaveDoneRef.current !== lastSaveDate) {
+        const yesterdayStr = lastSaveDate;
+        const pending = projectsRef.current.filter(p => p.currentDaySeconds > 0);
+        if (pending.length > 0) {
+          autoSaveDoneRef.current = yesterdayStr;
+          setLastSaveDate(today);
+          setRescuePendingProjects(pending);
+          setRescueDate(yesterdayStr);
+          setShowRescueModal(true);
+          return;
+        }
+        autoSaveDoneRef.current = yesterdayStr;
+        setLastSaveDate(today);
+        return;
+      }
+
+      // Cambio de día normal (ya se auto-guardó o no había nada que guardar)
       if (today !== lastSaveDate) {
         setLastSaveDate(today);
       }
 
       // Guardado automático a las 23:59: persiste el tiempo del día ACTUAL antes de
-      // cruzar medianoche, de modo que quede registrado en la fecha correcta aunque
-      // el usuario no haya pulsado "Sincronizar". Solo una vez por día.
+      // cruzar medianoche, de modo que quede registrado en la fecha correcta.
       if (now.getHours() === 23 && now.getMinutes() === 59 && autoSaveDoneRef.current !== today) {
         autoSaveDoneRef.current = today;
         commitDailyLogs();
@@ -295,7 +336,7 @@ const App: React.FC = () => {
       ));
     }, 1000);
     return () => clearInterval(interval);
-  }, [lastSaveDate, commitDailyLogs]);
+  }, [lastSaveDate, commitDailyLogs, commitDailyLogsForDate]);
 
   const handleToggleTimer = async (projectId: string) => {
     if (!currentUser) return;
@@ -356,7 +397,7 @@ const App: React.FC = () => {
     if (!currentUser) return;
     const target = projects.find(p => p.id === projectId);
     if (!target) return;
-    
+
     const newHiddenStatus = !target.isHiddenForUser;
     const isRunning = target.status === 'Running' || !!target.runningSince;
     const rebasedSince = isRunning ? Date.now().toString() : (target.runningSince ?? null);
@@ -374,17 +415,17 @@ const App: React.FC = () => {
     if (!currentUser) return;
     const project = projects.find(p => p.id === projectId);
     if (!project) return;
-    
+
     const normalizedDate = new Date(dateStr + 'T12:00:00').toDateString();
-    
-    const finalLog: DailyLog = { 
-      id: `MAN-${Math.random().toString(36).substr(2, 6).toUpperCase()}`, 
-      userId: currentUser.id, 
-      date: normalizedDate, 
-      projectId: projectId, 
-      projectName: project.name, 
-      durationSeconds: totalSeconds, 
-      status: 'MANUAL' 
+
+    const finalLog: DailyLog = {
+      id: `MAN-${Math.random().toString(36).substr(2, 6).toUpperCase()}`,
+      userId: currentUser.id,
+      date: normalizedDate,
+      projectId: projectId,
+      projectName: project.name,
+      durationSeconds: totalSeconds,
+      status: 'MANUAL'
     };
     try {
       await db.saveLog(finalLog);
@@ -478,11 +519,11 @@ const App: React.FC = () => {
 
   const handleUpdateProject = async (data: any) => {
     if (!editingProject || !currentUser) return;
-    const updatedProject: LocalProject = { 
-      ...editingProject, 
+    const updatedProject: LocalProject = {
+      ...editingProject,
       userId: currentUser.id,
-      name: data.name || editingProject.name, 
-      category: data.category || editingProject.category, 
+      name: data.name || editingProject.name,
+      category: data.category || editingProject.category,
       color: data.color || editingProject.color
     };
     try {
@@ -516,7 +557,7 @@ const App: React.FC = () => {
       hiddenBy: [],
       isActive: true
     };
-    
+
     try {
       await db.saveProject(newProject, 'create');
       setPendingNewProjectId(newProject.id);
@@ -593,16 +634,16 @@ const App: React.FC = () => {
           }
         });
         return (
-        <DashboardGrid 
+        <DashboardGrid
           projects={projects}
           manualTodayByProject={manualTodayByProject}
           currentUser={currentUser}
           showHidden={showHidden}
-          onToggleTimer={handleToggleTimer} 
+          onToggleTimer={handleToggleTimer}
           onStartWithTime={(id) => { setSelectedProjectId(id); setIsStartWithTimeModalOpen(true); }}
           onToggleHide={handleToggleHideProject}
           onToggleShowHidden={() => setShowHidden(!showHidden)}
-          onNewProject={() => setIsModalOpen(true)} 
+          onNewProject={() => setIsModalOpen(true)}
           onReorderProjects={handleReorderProjects}
           onCommentChange={handleCommentChange}
           onResetProject={handleResetProject}
@@ -612,7 +653,7 @@ const App: React.FC = () => {
       }
       case View.MOVEMENTS: return <MovementsView currentUser={currentUser} onDeleteLog={handleDeleteLog} onEditLog={handleEditLog} />;
       case View.PROJECT_LIST: return <ProjectList projects={projects} onEditProject={(p) => setEditingProject(p as LocalProject)} />;
-      case View.REPORTS: return <Reports projects={projects} historicalLogs={historicalLogs} onManualCommit={() => commitDailyLogs()} />;
+      case View.REPORTS: return <Reports projects={projects} historicalLogs={historicalLogs} onManualCommit={() => commitDailyLogs()} currentUser={currentUser} onEditLog={handleEditLog} onDeleteLog={handleDeleteLog} />;
       case View.WEEKLY_HISTORY: return <WeeklyHistoryView currentUser={currentUser} />;
       case View.ADMIN_DASHBOARD: return <AdminDashboardView onUserSelect={(u) => { setSelectedAdminUser(u); setCurrentView(View.ADMIN_USERS); }} />;
       case View.ADMIN_STATS: return <AdminStatsView onUserSelect={(u) => { setSelectedAdminUser(u); setCurrentView(View.ADMIN_USERS); }} />;
@@ -629,22 +670,22 @@ const App: React.FC = () => {
         currentView={currentView} 
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
-        onViewChange={(v) => { 
-          setCurrentView(v); 
-          setSelectedAdminUser(null); 
-          setSelectedProjectId(null); 
+        onViewChange={(v) => {
+          setCurrentView(v);
+          setSelectedAdminUser(null);
+          setSelectedProjectId(null);
           setIsSidebarOpen(false);
-        }} 
-        onNewProject={() => { setIsModalOpen(true); setIsSidebarOpen(false); }} 
-        user={currentUser} 
-        onLogout={handleLogout} 
+        }}
+        onNewProject={() => { setIsModalOpen(true); setIsSidebarOpen(false); }}
+        user={currentUser}
+        onLogout={handleLogout}
       />
       <main className="flex-1 flex flex-col overflow-hidden w-full">
-        <Header 
-          {...getHeaderProps()} 
+        <Header
+          {...getHeaderProps()}
           user={currentUser}
           onMenuToggle={() => setIsSidebarOpen(!isSidebarOpen)}
-          onSearch={setSearchQuery} 
+          onSearch={setSearchQuery}
           onResultClick={handleSearchResultClick}
           onManualEntry={() => setIsManualModalOpen(true)}
           onActionButton={() => {
@@ -653,7 +694,7 @@ const App: React.FC = () => {
             } else {
               setIsModalOpen(true);
             }
-          }} 
+          }}
         />
         <div className="flex-1 overflow-y-auto bg-background-dark">
           {renderView()}
@@ -670,7 +711,7 @@ const App: React.FC = () => {
       )}
 
       {isManualModalOpen && (
-        <ManualTimeModal 
+        <ManualTimeModal
           key={`${pendingNewProjectId || ''}-${projects.length}`}
           projects={projects}
           onClose={() => { setIsManualModalOpen(false); setPendingNewProjectId(null); }}
@@ -682,12 +723,79 @@ const App: React.FC = () => {
       )}
 
       {isStartWithTimeModalOpen && selectedProjectId && (
-        <ManualTimeModal 
+        <ManualTimeModal
           projects={projects.filter(p => p.id === selectedProjectId)}
           onClose={() => setIsStartWithTimeModalOpen(false)}
           onSave={(id, secs) => handleStartWithPreset(id, secs)}
           title="Arrancar con Tiempo"
         />
+      )}
+
+      {showRescueModal && (
+        <div className="fixed inset-0 bg-mod-dark/95 backdrop-blur-md z-[300] flex items-center justify-center p-4" onClick={handleRescueDismiss}>
+          <div className="bg-mod-card border border-amber-500/30 w-full max-w-lg p-8 shadow-[0_0_60px_rgba(245,158,11,0.15)]" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-3 mb-6">
+              <span className="material-symbols-outlined text-amber-500 text-3xl">warning</span>
+              <div>
+                <h3 className="text-mod-fg font-black uppercase tracking-[0.2em] text-sm">Tiempo pendiente sin guardar</h3>
+                <p className="text-amber-500/80 text-[10px] font-bold uppercase tracking-widest mt-1">
+                  {new Date(rescueDate).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-slate-400 text-xs leading-relaxed mb-6 border-l-2 border-amber-500/30 pl-4">
+              Se detectaron contadores con tiempo acumulado del día anterior que no fueron sincronizados.
+              ¿Quieres guardarlos con la fecha de ayer para que queden registrados correctamente?
+            </p>
+
+            <div className="bg-mod-dark border border-mod-border p-4 mb-6 space-y-3 max-h-48 overflow-y-auto">
+              {rescuePendingProjects.map(p => (
+                <div key={p.id} className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <div className={`w-2 h-2 ${p.color}`} />
+                    <span className="text-mod-fg font-bold uppercase tracking-tight text-[11px]">{p.name}</span>
+                  </div>
+                  <span className="text-mod-blue font-mono font-black">
+                    {(() => {
+                      const h = Math.floor(p.currentDaySeconds / 3600).toString().padStart(2, '0');
+                      const m = Math.floor((p.currentDaySeconds % 3600) / 60).toString().padStart(2, '0');
+                      const s = Math.floor(p.currentDaySeconds % 60).toString().padStart(2, '0');
+                      return `${h}:${m}:${s}`;
+                    })()}
+                  </span>
+                </div>
+              ))}
+              <div className="border-t border-mod-border pt-2 flex items-center justify-between">
+                <span className="text-slate-500 font-black uppercase tracking-widest text-[9px]">Total pendiente</span>
+                <span className="text-amber-400 font-mono font-black text-sm">
+                  {(() => {
+                    const total = rescuePendingProjects.reduce((acc, p) => acc + p.currentDaySeconds, 0);
+                    const h = Math.floor(total / 3600).toString().padStart(2, '0');
+                    const m = Math.floor((total % 3600) / 60).toString().padStart(2, '0');
+                    return `${h}:${m}h`;
+                  })()}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                onClick={handleRescueDismiss}
+                className="flex-1 border border-mod-border text-slate-400 py-3 text-[10px] font-black uppercase tracking-widest hover:text-mod-fg hover:border-mod-fg transition-all"
+              >
+                Ignorar
+              </button>
+              <button
+                onClick={handleRescueConfirm}
+                className="flex-1 bg-amber-600 text-mod-fg py-3 text-[10px] font-black uppercase tracking-widest hover:bg-amber-500 transition-all flex items-center justify-center gap-2"
+              >
+                <span className="material-symbols-outlined text-sm">save</span>
+                Guardar con fecha de ayer
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -731,7 +839,7 @@ const ManualTimeModal: React.FC<{ projects: Project[]; onClose: () => void; onSa
              <span className="material-symbols-outlined">close</span>
           </button>
         </div>
-        
+
         <div className="space-y-8">
           <div>
             <label className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2">Nodo del Sistema</label>
@@ -760,13 +868,13 @@ const ManualTimeModal: React.FC<{ projects: Project[]; onClose: () => void; onSa
             {showDatePicker && (
               <div>
                 <label className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2">Fecha del Registro</label>
-                <input 
-                  type="date" 
-                  value={date} 
+                <input
+                  type="date"
+                  value={date}
                   tabIndex={4}
                   max={new Date().toISOString().split('T')[0]}
-                  onChange={e => setDate(e.target.value)} 
-                  className="w-full h-[68px] bg-mod-dark border border-mod-border text-mod-fg text-center px-2 font-mono text-xs focus:border-mod-blue outline-none uppercase" 
+                  onChange={e => setDate(e.target.value)}
+                  className="w-full h-[68px] bg-mod-dark border border-mod-border text-mod-fg text-center px-2 font-mono text-xs focus:border-mod-blue outline-none uppercase"
                 />
               </div>
             )}

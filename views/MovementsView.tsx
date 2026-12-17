@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../services/db';
 import { DailyLog, User, Project, Role, LogModificationRecord } from '../types';
+import WeeklyKanban from '../components/WeeklyKanban';
 
 interface MovementsViewProps {
   currentUser: User;
@@ -18,6 +19,15 @@ interface GroupedLog {
   entries: (DailyLog & { created_at?: string })[];
 }
 
+type ViewMode = 'table' | 'kanban';
+
+function formatTimeFromSeconds(seconds: number): string {
+  const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
+  const m = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0');
+  const s = Math.floor(seconds % 60).toString().padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
 const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog, onEditLog }) => {
   const [logs, setLogs] = useState<(DailyLog & { created_at?: string })[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -26,7 +36,9 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
   const [editingLog, setEditingLog] = useState<(DailyLog & { created_at?: string }) | null>(null);
   const [historyLogId, setHistoryLogId] = useState<string | null>(null);
   const [historyRecords, setHistoryRecords] = useState<LogModificationRecord[]>([]);
-  
+
+  const [viewMode, setViewMode] = useState<ViewMode>('table');
+
   const [filterUser, setFilterUser] = useState<string>(currentUser.role === Role.ADMIN ? 'ALL' : currentUser.id);
   const [filterProject, setFilterProject] = useState<string>('ALL');
   const [filterDateFrom, setFilterDateFrom] = useState<string>('');
@@ -116,7 +128,7 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
   }, [logs, filterUser, filterProject, filterDateFrom, filterDateTo]);
 
   return (
-    <div className="p-10 max-w-[1400px] mx-auto animate-in fade-in duration-500 pb-20">
+    <div className="p-10 max-w-[1800px] mx-auto animate-in fade-in duration-500 pb-20">
       <div className="mb-10 flex items-end justify-between border-b border-mod-border pb-6">
         <div className="flex items-center gap-4">
           <span className="material-symbols-outlined text-mod-blue text-4xl">list_alt</span>
@@ -125,6 +137,26 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
             <p className="text-[10px] text-mod-blue font-bold uppercase tracking-[0.3em] mt-1">Archivo Crítico de Sesiones y Cargas Temporales</p>
           </div>
         </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setViewMode('table')}
+            className={`px-4 py-2 text-[10px] font-black uppercase tracking-widest border transition-all ${
+              viewMode === 'table' ? 'bg-mod-blue text-mod-fg border-mod-blue' : 'border-mod-border text-slate-500 hover:text-mod-fg'
+            }`}
+          >
+            <span className="material-symbols-outlined text-sm align-middle mr-1">table_rows</span>
+            Tabla
+          </button>
+          <button
+            onClick={() => setViewMode('kanban')}
+            className={`px-4 py-2 text-[10px] font-black uppercase tracking-widest border transition-all ${
+              viewMode === 'kanban' ? 'bg-mod-blue text-mod-fg border-mod-blue' : 'border-mod-border text-slate-500 hover:text-mod-fg'
+            }`}
+          >
+            <span className="material-symbols-outlined text-sm align-middle mr-1">calendar_view_week</span>
+            Semanal
+          </button>
+        </div>
       </div>
 
       {/* Barra de Filtros */}
@@ -132,8 +164,8 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
         {isAdmin && (
           <div className="flex flex-col gap-2">
             <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Operador</label>
-            <select 
-              value={filterUser} 
+            <select
+              value={filterUser}
               onChange={e => setFilterUser(e.target.value)}
               className="bg-mod-dark border border-mod-border text-mod-fg text-[10px] font-bold px-4 py-2 outline-none focus:border-mod-blue"
             >
@@ -145,8 +177,8 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
 
         <div className="flex flex-col gap-2">
           <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Proyecto</label>
-          <select 
-            value={filterProject} 
+          <select
+            value={filterProject}
             onChange={e => setFilterProject(e.target.value)}
             className="bg-mod-dark border border-mod-border text-mod-fg text-[10px] font-bold px-4 py-2 outline-none focus:border-mod-blue"
           >
@@ -155,11 +187,13 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
           </select>
         </div>
 
+        {viewMode === 'table' && (
+        <>
         <div className="flex flex-col gap-2">
           <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Desde</label>
-          <input 
-            type="date" 
-            value={filterDateFrom} 
+          <input
+            type="date"
+            value={filterDateFrom}
             onChange={e => setFilterDateFrom(e.target.value)}
             className="bg-mod-dark border border-mod-border text-mod-fg text-[10px] font-bold px-4 py-2 outline-none focus:border-mod-blue"
           />
@@ -167,15 +201,17 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
 
         <div className="flex flex-col gap-2">
           <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Hasta</label>
-          <input 
-            type="date" 
-            value={filterDateTo} 
+          <input
+            type="date"
+            value={filterDateTo}
             onChange={e => setFilterDateTo(e.target.value)}
             className="bg-mod-dark border border-mod-border text-mod-fg text-[10px] font-bold px-4 py-2 outline-none focus:border-mod-blue"
           />
         </div>
+        </>
+        )}
 
-        <button 
+        <button
           onClick={() => { setFilterUser(isAdmin ? 'ALL' : currentUser.id); setFilterProject('ALL'); setFilterDateFrom(''); setFilterDateTo(''); }}
           className="h-10 px-4 border border-mod-border text-slate-500 hover:text-mod-fg hover:border-mod-fg transition-all text-[10px] font-bold uppercase tracking-widest flex items-center gap-2"
         >
@@ -184,142 +220,157 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
         </button>
       </div>
 
-      <div className="bg-mod-card border border-mod-border overflow-hidden shadow-2xl">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-mod-dark text-slate-500 uppercase font-black tracking-widest border-b border-mod-border">
-              <tr>
-                <th className="px-8 py-5">Fecha</th>
-                {isAdmin && <th className="px-8 py-5">Operador</th>}
-                <th className="px-8 py-5">Proyecto</th>
-                <th className="px-8 py-5">Comentario</th>
-                <th className="px-8 py-5">Carga Temporal</th>
-                <th className="px-8 py-5 text-right">Sesiones</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-mod-border">
-              {groupedLogs.map((group) => {
-                const operator = users.find(u => u.id === group.userId);
-                const isExpanded = expandedGroups.has(group.key);
-                
-                return (
-                  <React.Fragment key={group.key}>
-                    <tr className={`hover:bg-mod-fg/[0.02] transition-colors group ${isExpanded ? 'bg-mod-blue/5' : ''}`}>
-                      <td className="px-8 py-5 font-mono text-slate-400 uppercase">{group.date}</td>
-                      {isAdmin && (
+      {viewMode === 'table' ? (
+        <div className="bg-mod-card border border-mod-border overflow-hidden shadow-2xl">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-mod-dark text-slate-500 uppercase font-black tracking-widest border-b border-mod-border">
+                <tr>
+                  <th className="px-8 py-5">Fecha</th>
+                  {isAdmin && <th className="px-8 py-5">Operador</th>}
+                  <th className="px-8 py-5">Proyecto</th>
+                  <th className="px-8 py-5">Comentario</th>
+                  <th className="px-8 py-5">Carga Temporal</th>
+                  <th className="px-8 py-5 text-right">Sesiones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-mod-border">
+                {groupedLogs.map((group) => {
+                  const operator = users.find(u => u.id === group.userId);
+                  const isExpanded = expandedGroups.has(group.key);
+
+                  return (
+                    <React.Fragment key={group.key}>
+                      <tr className={`hover:bg-mod-fg/[0.02] transition-colors group ${isExpanded ? 'bg-mod-blue/5' : ''}`}>
+                        <td className="px-8 py-5 font-mono text-slate-400 uppercase">{group.date}</td>
+                        {isAdmin && (
+                          <td className="px-8 py-5">
+                            <div className="flex items-center gap-3">
+                              <img src={`https://api.dicebear.com/7.x/pixel-art/svg?seed=${operator?.avatarSeed}`} className="w-6 h-6 border border-mod-border bg-mod-dark p-1" />
+                              <span className="text-mod-fg font-bold uppercase">{operator?.username || 'SISTEMA'}</span>
+                            </div>
+                          </td>
+                        )}
                         <td className="px-8 py-5">
-                          <div className="flex items-center gap-3">
-                            <img src={`https://api.dicebear.com/7.x/pixel-art/svg?seed=${operator?.avatarSeed}`} className="w-6 h-6 border border-mod-border bg-mod-dark p-1" />
-                            <span className="text-mod-fg font-bold uppercase">{operator?.username || 'SISTEMA'}</span>
-                          </div>
+                          <span className="text-mod-fg font-black uppercase tracking-tight">{group.projectName}</span>
                         </td>
-                      )}
-                      <td className="px-8 py-5">
-                        <span className="text-mod-fg font-black uppercase tracking-tight">{group.projectName}</span>
-                      </td>
-                      <td className="px-8 py-5 max-w-[200px]">
-                        {(() => {
-                          const withComment = group.entries.filter(e => e.comment?.trim());
-                          if (withComment.length === 0) return <span className="text-slate-600 italic">—</span>;
-                          if (withComment.length === 1) return <span className="text-slate-300 text-[10px]" title={withComment[0].comment}>💬 {withComment[0].comment}</span>;
-                          return <span className="text-slate-400 text-[9px]">💬 {withComment.length} comentarios</span>;
-                        })()}
-                      </td>
-                      <td className="px-8 py-5 font-mono text-mod-blue text-sm font-bold">
-                        {formatTimeFull(group.totalDuration)}
-                      </td>
-                      <td className="px-8 py-5 text-right">
-                        <button 
-                          onClick={() => toggleGroup(group.key)}
-                          className={`flex items-center gap-2 ml-auto h-8 px-3 border transition-all text-[9px] font-black uppercase tracking-widest ${isExpanded ? 'bg-mod-blue text-mod-fg border-mod-blue' : 'border-mod-border text-slate-500 hover:text-mod-fg'}`}
-                        >
-                          <span className="material-symbols-outlined text-sm">{isExpanded ? 'keyboard_arrow_up' : 'expand_more'}</span>
-                          <span>{group.entries.length > 1 ? `DESGLOSE (${group.entries.length})` : 'DETALLES'}</span>
-                        </button>
-                      </td>
-                    </tr>
-                    
-                    {isExpanded && (
-                      <tr>
-                        <td colSpan={isAdmin ? 6 : 5} className="bg-mod-dark/40 p-0">
-                          <div className="animate-in slide-in-from-top duration-300">
-                             <table className="w-full text-[10px]">
-                                <thead className="text-slate-500 uppercase font-black tracking-widest text-[8px] border-b border-mod-border/50">
-                                  <tr>
-                                    <td className="px-8 py-2">Estado / ID</td>
-                                    <td className="px-8 py-2">Hora</td>
-                                    <td className="px-8 py-2">Comentario</td>
-                                    <td className="px-8 py-2 text-right">Duración</td>
-                                    <td className="px-8 py-2 text-right">Acciones</td>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-mod-border/50">
-                                  {group.entries.map((entry) => (
-                                    <tr key={entry.id} className="hover:bg-mod-fg/[0.05]">
-                                      <td className="px-8 py-3 text-slate-500 italic flex items-center gap-2">
-                                        {getStatusBadge(entry.status)}
-                                        <span className="font-mono text-slate-300 opacity-30">{entry.id}</span>
-                                      </td>
-                                      <td className="px-8 py-3 text-slate-500">
-                                        <span className="text-mod-fg font-mono">{entry.created_at ? new Date(entry.created_at).toLocaleTimeString() : '---'}</span>
-                                      </td>
-                                      <td className="px-8 py-3 text-slate-300 max-w-[280px]">
-                                        {entry.comment ? <span title={entry.comment}>💬 {entry.comment}</span> : <span className="text-slate-600 italic">—</span>}
-                                      </td>
-                                      <td className="px-8 py-3 text-mod-blue font-mono font-bold w-40 text-right">
-                                        {formatTimeFull(entry.durationSeconds)}
-                                      </td>
-                                      <td className="px-8 py-3 text-right">
-                                        <div className="flex items-center justify-end gap-1">
-                                          {onEditLog && canModify && (
-                                            <button
-                                              onClick={() => setEditingLog(entry)}
-                                              className="text-mod-blue hover:text-mod-fg hover:bg-mod-blue w-8 h-8 flex items-center justify-center transition-all"
-                                              title="Editar movimiento"
-                                            >
-                                              <span className="material-symbols-outlined text-sm">edit</span>
-                                            </button>
-                                          )}
-                                          {isAdmin && (
-                                            <button
-                                              onClick={() => openHistory(entry.id)}
-                                              className="text-amber-500 hover:text-mod-fg hover:bg-amber-600 w-8 h-8 flex items-center justify-center transition-all"
-                                              title="Historial de modificaciones"
-                                            >
-                                              <span className="material-symbols-outlined text-sm">history</span>
-                                            </button>
-                                          )}
-                                          {canModify && (
-                                            <button
-                                              onClick={() => { if(confirm('¿Eliminar esta sesión individual?')) { onDeleteLog(entry.id); setTimeout(loadData, 300); } }}
-                                              className="text-red-500 hover:text-mod-fg hover:bg-red-600 w-8 h-8 flex items-center justify-center transition-all"
-                                              title="Borrar Sesión"
-                                            >
-                                              <span className="material-symbols-outlined text-sm">delete</span>
-                                            </button>
-                                          )}
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                             </table>
-                          </div>
+                        <td className="px-8 py-5 max-w-[200px]">
+                          {(() => {
+                            const withComment = group.entries.filter(e => e.comment?.trim());
+                            if (withComment.length === 0) return <span className="text-slate-600 italic">—</span>;
+                            if (withComment.length === 1) return <span className="text-slate-300 text-[10px]" title={withComment[0].comment}>💬 {withComment[0].comment}</span>;
+                            return <span className="text-slate-400 text-[9px]">💬 {withComment.length} comentarios</span>;
+                          })()}
+                        </td>
+                        <td className="px-8 py-5 font-mono text-mod-blue text-sm font-bold">
+                          {formatTimeFull(group.totalDuration)}
+                        </td>
+                        <td className="px-8 py-5 text-right">
+                          <button
+                            onClick={() => toggleGroup(group.key)}
+                            className={`flex items-center gap-2 ml-auto h-8 px-3 border transition-all text-[9px] font-black uppercase tracking-widest ${isExpanded ? 'bg-mod-blue text-mod-fg border-mod-blue' : 'border-mod-border text-slate-500 hover:text-mod-fg'}`}
+                          >
+                            <span className="material-symbols-outlined text-sm">{isExpanded ? 'keyboard_arrow_up' : 'expand_more'}</span>
+                            <span>{group.entries.length > 1 ? `DESGLOSE (${group.entries.length})` : 'DETALLES'}</span>
+                          </button>
                         </td>
                       </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })}
-              {groupedLogs.length === 0 && (
-                <tr>
-                  <td colSpan={isAdmin ? 6 : 5} className="px-8 py-16 text-center text-slate-600 uppercase text-[10px] tracking-[0.4em] italic">No se han encontrado registros.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={isAdmin ? 6 : 5} className="bg-mod-dark/40 p-0">
+                            <div className="animate-in slide-in-from-top duration-300">
+                              <table className="w-full text-[10px]">
+                                  <thead className="text-slate-500 uppercase font-black tracking-widest text-[8px] border-b border-mod-border/50">
+                                    <tr>
+                                      <td className="px-8 py-2">Estado / ID</td>
+                                      <td className="px-8 py-2">Hora</td>
+                                      <td className="px-8 py-2">Comentario</td>
+                                      <td className="px-8 py-2 text-right">Duración</td>
+                                      <td className="px-8 py-2 text-right">Acciones</td>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-mod-border/50">
+                                    {group.entries.map((entry) => (
+                                      <tr key={entry.id} className="hover:bg-mod-fg/[0.05]">
+                                        <td className="px-8 py-3 text-slate-500 italic flex items-center gap-2">
+                                          {getStatusBadge(entry.status)}
+                                          <span className="font-mono text-slate-300 opacity-30">{entry.id}</span>
+                                        </td>
+                                        <td className="px-8 py-3 text-slate-500">
+                                          <span className="text-mod-fg font-mono">{entry.created_at ? new Date(entry.created_at).toLocaleTimeString() : '---'}</span>
+                                        </td>
+                                        <td className="px-8 py-3 text-slate-300 max-w-[280px]">
+                                          {entry.comment ? <span title={entry.comment}>💬 {entry.comment}</span> : <span className="text-slate-600 italic">—</span>}
+                                        </td>
+                                        <td className="px-8 py-3 text-mod-blue font-mono font-bold w-40 text-right">
+                                          {formatTimeFull(entry.durationSeconds)}
+                                        </td>
+                                        <td className="px-8 py-3 text-right">
+                                          <div className="flex items-center justify-end gap-1">
+                                            {onEditLog && canModify && (
+                                              <button
+                                                onClick={() => setEditingLog(entry)}
+                                                className="text-mod-blue hover:text-mod-fg hover:bg-mod-blue w-8 h-8 flex items-center justify-center transition-all"
+                                                title="Editar movimiento"
+                                              >
+                                                <span className="material-symbols-outlined text-sm">edit</span>
+                                              </button>
+                                            )}
+                                            {isAdmin && (
+                                              <button
+                                                onClick={() => openHistory(entry.id)}
+                                                className="text-amber-500 hover:text-mod-fg hover:bg-amber-600 w-8 h-8 flex items-center justify-center transition-all"
+                                                title="Historial de modificaciones"
+                                              >
+                                                <span className="material-symbols-outlined text-sm">history</span>
+                                              </button>
+                                            )}
+                                            {canModify && (
+                                              <button
+                                                onClick={() => { if(confirm('¿Eliminar esta sesión individual?')) { onDeleteLog(entry.id); setTimeout(loadData, 300); } }}
+                                                className="text-red-500 hover:text-mod-fg hover:bg-red-600 w-8 h-8 flex items-center justify-center transition-all"
+                                                title="Borrar Sesión"
+                                              >
+                                                <span className="material-symbols-outlined text-sm">delete</span>
+                                              </button>
+                                            )}
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+                {groupedLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={isAdmin ? 6 : 5} className="px-8 py-16 text-center text-slate-600 uppercase text-[10px] tracking-[0.4em] italic">No se han encontrado registros.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="animate-in fade-in duration-300">
+          <WeeklyKanban
+            logs={logs}
+            projects={projects}
+            users={users}
+            filterUser={filterUser}
+            filterProject={filterProject}
+            isAdmin={isAdmin}
+            canModify={canModify}
+            onCardClick={(entry) => setEditingLog(entry)}
+          />
+        </div>
+      )}
 
       {/* Modal editar movimiento */}
       {editingLog && onEditLog && (
@@ -346,13 +397,6 @@ const MovementsView: React.FC<MovementsViewProps> = ({ currentUser, onDeleteLog,
     </div>
   );
 };
-
-function formatTimeFromSeconds(seconds: number): string {
-  const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
-  const m = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0');
-  const s = Math.floor(seconds % 60).toString().padStart(2, '0');
-  return `${h}:${m}:${s}`;
-}
 
 const EditLogModal: React.FC<{
   entry: DailyLog & { created_at?: string };

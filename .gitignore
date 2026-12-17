@@ -24,3 +24,5 @@ yarn-error.log*
 
 
 .vscode/sftp.json
+# Local agent tooling cache
+.atl/

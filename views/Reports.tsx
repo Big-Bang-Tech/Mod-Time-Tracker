@@ -1,11 +1,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Project, DailyLog, ActivityLog } from '../types';
+import { Project, DailyLog, ActivityLog, User, Role } from '../types';
 import { getIntelligentInsights } from '../services/geminiService';
+import WeeklyKanban from '../components/WeeklyKanban';
 
 interface ReportsProps {
   projects: Project[];
   historicalLogs: DailyLog[];
   onManualCommit: () => void;
+  currentUser: User;
+  onEditLog?: (payload: { id: string; durationSeconds: number; date: string; comment?: string | null }) => void;
+  onDeleteLog?: (logId: string) => void;
 }
 
 const DAY_NAMES = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
@@ -37,9 +41,13 @@ const startOfDay = (d: Date) => {
   return x;
 };
 
-const Reports: React.FC<ReportsProps> = ({ projects, historicalLogs, onManualCommit }) => {
+const Reports: React.FC<ReportsProps> = ({ projects, historicalLogs, onManualCommit, currentUser, onEditLog, onDeleteLog }) => {
   const [insight, setInsight] = useState('ANALIZANDO PATRONES OPERATIVOS...');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [kanbanExpanded, setKanbanExpanded] = useState(false);
+
+  const isAdmin = currentUser.role === Role.ADMIN;
+  const canModify = isAdmin || (currentUser.canModifyLogs ?? true);
 
   const copyDecimal = async (logId: string, sec: number) => {
     const value = formatDecimalHours(sec);
@@ -505,50 +513,97 @@ const Reports: React.FC<ReportsProps> = ({ projects, historicalLogs, onManualCom
         })}
       </div>
 
-      {/* ============ HEATMAP ============ */}
-      <div className="bg-mod-card border border-mod-border p-6 mb-8">
-        <div className="flex items-center justify-between mb-5">
-          <h3 className="text-mod-fg text-xs font-black uppercase tracking-[0.25em] flex items-center gap-2">
-            <span className="material-symbols-outlined text-mod-blue text-sm">grid_on</span>
-            Mapa de Actividad · Últimas 13 semanas
-          </h3>
-          <div className="hidden sm:flex items-center gap-1.5 text-[9px] uppercase tracking-widest text-slate-500">
-            <span>menos</span>
-            {heatmapColors.map((c, i) => (
-              <div key={i} className={`${c} w-3 h-3 border border-mod-border`}></div>
-            ))}
-            <span>más</span>
+      {/* ============ HEATMAP + KANBAN SEMANAL ============ */}
+      <div className={`grid ${kanbanExpanded ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'} gap-3 mb-8`}>
+        <div className="bg-mod-card border border-mod-border p-6">
+          <div className="flex items-center justify-between mb-5">
+            <h3 className="text-mod-fg text-xs font-black uppercase tracking-[0.25em] flex items-center gap-2">
+              <span className="material-symbols-outlined text-mod-blue text-sm">grid_on</span>
+              Mapa de Actividad · 13 semanas
+            </h3>
+            <div className="hidden sm:flex items-center gap-1.5 text-[9px] uppercase tracking-widest text-slate-500">
+              <span>menos</span>
+              {heatmapColors.map((c, i) => (
+                <div key={i} className={`${c} w-3 h-3 border border-mod-border`}></div>
+              ))}
+              <span>más</span>
+            </div>
           </div>
-        </div>
-        <div className="overflow-x-auto">
-          <div className="flex gap-[3px]">
-            {/* Etiquetas de día */}
-            <div className="flex flex-col gap-[3px] mr-2">
-              {DAY_NAMES.map((n, i) => (
-                <div key={i} className="h-[14px] flex items-center text-[8px] text-slate-600 font-bold uppercase tracking-widest" style={{ width: 24 }}>
-                  {i % 2 === 1 ? n : ''}
+          <div className="overflow-x-auto">
+            <div className="flex gap-[3px]">
+              <div className="flex flex-col gap-[3px] mr-2">
+                {DAY_NAMES.map((n, i) => (
+                  <div key={i} className="h-[14px] flex items-center text-[8px] text-slate-600 font-bold uppercase tracking-widest" style={{ width: 24 }}>
+                    {i % 2 === 1 ? n : ''}
+                  </div>
+                ))}
+              </div>
+              {heatmapData.weeks.map((wk, wi) => (
+                <div key={wi} className="flex flex-col gap-[3px]">
+                  {wk.map((c, di) => {
+                    if (!c) return <div key={di} style={{ width: 14, height: 14 }} />;
+                    const lvl = heatmapLevel(c.seconds, heatmapData.maxSec);
+                    return (
+                      <div
+                        key={di}
+                        title={`${c.date.toDateString()} · ${formatHM(c.seconds)}`}
+                        style={{ width: 14, height: 14 }}
+                        className={`${heatmapColors[lvl]} border border-mod-border/50 hover:border-mod-fg transition-colors`}
+                      />
+                    );
+                  })}
                 </div>
               ))}
             </div>
-            {heatmapData.weeks.map((wk, wi) => (
-              <div key={wi} className="flex flex-col gap-[3px]">
-                {wk.map((c, di) => {
-                  if (!c) return <div key={di} style={{ width: 14, height: 14 }} />;
-                  const lvl = heatmapLevel(c.seconds, heatmapData.maxSec);
-                  return (
-                    <div
-                      key={di}
-                      title={`${c.date.toDateString()} · ${formatHM(c.seconds)}`}
-                      style={{ width: 14, height: 14 }}
-                      className={`${heatmapColors[lvl]} border border-mod-border/50 hover:border-mod-fg transition-colors`}
-                    />
-                  );
-                })}
-              </div>
-            ))}
           </div>
         </div>
+
+        <div className="bg-mod-card border border-mod-border p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-mod-fg text-xs font-black uppercase tracking-[0.25em] flex items-center gap-2">
+              <span className="material-symbols-outlined text-mod-blue text-sm">calendar_view_week</span>
+              Vista Semanal
+            </h3>
+            <button
+              onClick={() => setKanbanExpanded(!kanbanExpanded)}
+              className="text-slate-500 hover:text-mod-fg transition-colors"
+              title={kanbanExpanded ? 'Reducir' : 'Ampliar'}
+            >
+              <span className="material-symbols-outlined text-sm">
+                {kanbanExpanded ? 'close_fullscreen' : 'open_in_full'}
+              </span>
+            </button>
+          </div>
+          {kanbanExpanded ? (
+            <WeeklyKanban
+              logs={historicalLogs.map(l => ({ ...l, created_at: undefined }))}
+              projects={projects}
+              users={[]}
+              isAdmin={false}
+              canModify={false}
+              compact={false}
+              showHeader
+            />
+          ) : (
+            <WeeklyKanban
+              logs={historicalLogs.map(l => ({ ...l, created_at: undefined }))}
+              projects={projects}
+              users={[]}
+              isAdmin={false}
+              canModify={false}
+              compact
+              showHeader
+            />
+          )}
+        </div>
       </div>
+
+      {kanbanExpanded && (
+        <div className="mb-8">
+          {/* Cuando está expandido, el heatmap sigue arriba y el kanban ocupa el 100% aquí */}
+          {/* Ya se maneja con el grid condicional */}
+        </div>
+      )}
 
       {/* ============ TENDENCIA + DONUT ============ */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-8">
